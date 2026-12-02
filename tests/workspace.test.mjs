@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import app from '../src/index.js';
+const payload={symbol:'SPY',type:'Stock',strategy:'Long Stock',qty:10,fee:1,entries:[{kind:'PAM',name:'User setup'},{kind:'Technical',name:'Breakout'}],legs:[{right:'S',qty:1,multiplier:1,premium:100}]};
+function database(){const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
+ return {prepare(text){const stmt=sql.prepare(text);return {bind(...args){return {first:()=>stmt.get(...args)||null,all:()=>({results:stmt.all(...args)}),run:()=>({meta:stmt.run(...args)})};}};},batch(stmts){sql.exec('BEGIN');try{const results=stmts.map(s=>s.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};}
+test('auth, account partitioning, admin timestamps and exactly one exit',async()=>{
+ const env={DB:database(),ADMIN_EMAIL:'admin@example.test',ADMIN_SETUP_KEY:'test-only-secret'};
+ const request=(path,{method='GET',data,cookie,origin}={})=>app.request('https://test.example/api/'+path,{method,headers:{...(data?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin}:{})},body:data?JSON.stringify(data):undefined},env);
+ const register=async(email,setupKey)=>request('auth/register',{method:'POST',data:{email,password:'passphrase of length',setupKey}});
+ assert.equal((await request('work/trades')).status,401);assert.equal((await register('admin@example.test','wrong')).status,403);
+ const adminReg=await register('admin@example.test',env.ADMIN_SETUP_KEY), memberReg=await register('member@example.test');
+ for(const flag of ['Secure','HttpOnly','SameSite=Strict'])assert.ok(adminReg.headers.get('set-cookie').split('; ').includes(flag));const admin=adminReg.headers.get('set-cookie').split(';')[0],member=memberReg.headers.get('set-cookie').split(';')[0];
+ const post=(path,data,cookie)=>request(path,{method:'POST',data,cookie});
+ assert.equal((await request('work/audit',{cookie:member})).status,403);
+ assert.equal((await request('work/trades',{method:'POST',data:payload,cookie:admin,origin:'https://other.example'})).status,403);
+ assert.equal((await post('work/trades',{...payload,effective:'2025-01-02T16:00:00Z',reason:'Original statement'},member)).status,403);
+ const opened=await post('work/trades',{...payload,effective:'2025-01-02T16:00:00Z',reason:'Original statement'},admin);assert.equal(opened.status,201);const {id}=await opened.json();
+ assert.deepEqual((await (await request('work/trades',{cookie:member})).json()).trades,[]);
+ assert.equal((await post(`work/trades/${id}/close`,{value:110,fee:1},member)).status,404);
+ assert.equal((await post(`work/trades/${id}/close`,{value:110,fee:1,effective:'2025-01-03T16:00:00Z',reason:'Original close'},admin)).status,200);
+ assert.equal((await post(`work/trades/${id}/close`,{value:112,fee:1,effective:'2025-01-04T16:00:00Z',reason:'Duplicate'},admin)).status,409);
+ const {trades}=await (await request('work/trades',{cookie:admin})).json();assert.equal(trades[0].effective,'2025-01-02T16:00:00.000Z');assert.equal(trades[0].exit.value,110);assert.equal(trades[0].entries.length,2);assert.equal(trades[0].reason,undefined);
+ const {audit}=await (await request('work/audit',{cookie:admin})).json();assert.equal(audit.length,2);assert.ok(audit.every(a=>a.actor===a.account&&a.trade===id));
+ assert.equal((await post('auth/logout',{},admin)).status,200);assert.equal((await request('work/trades',{cookie:admin})).status,401);
+});
+test('historical stock plan supports preview, next-run exit, and deduplication',async()=>{
+ const env={DB:database()}; const r=await app.request('/api/auth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'plan@example.test',password:'passphrase of length'})},env);const cookie=r.headers.get('set-cookie').split(';')[0];
+ const send=(path,data)=>app.request('/api/work/'+path,{method:data?'POST':'GET',headers:{cookie,'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined},env);
+ const response=await send('plans',{symbol:'SPY',side:'long',from:'2025-01-01',entry:100,stop:95,target:108,enabled:true});assert.equal(response.status,201);const {id}=await response.json();
+ const entry={date:'2025-01-02',open:99,high:105,low:96,close:103},exit={date:'2025-01-03',open:104,high:109,low:101,close:108};
+ const run=async(bars,apply)=>{const r=await send(`plans/${id}/run`,{bars,apply});assert.equal(r.status,200);return r.json();};
+ assert.equal((await run([entry],false)).applied,false);assert.equal((await run([entry],true)).applied,true);assert.equal((await run([exit],true)).applied,true);assert.equal((await run([entry,exit],true)).applied,false);
+ const {trades}=await (await send('trades')).json();assert.equal(trades.length,1);assert.equal(trades[0].legs[0].premium,99);assert.equal(trades[0].exit.value,108);assert.equal(trades[0].source,'Historical simulation');
+});

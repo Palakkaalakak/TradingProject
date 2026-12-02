@@ -22,7 +22,17 @@ export const mid = o => o.bid > 0 && o.ask >= o.bid ? (o.bid+o.ask)/2 : o.last >
 export const intrinsic = (right,s,k) => right==='S'?s:Math.max(0,right==='C'?s-k:k-s);
 function cdf(x){const t=1/(1+.2316419*Math.abs(x)); const y=1-Math.exp(-x*x/2)/Math.sqrt(2*Math.PI)*t*(.31938153+t*(-.356563782+t*(1.781477937+t*(-1.821255978+t*1.330274429)))); return x<0?1-y:y;}
 export function model(right,s,k,t,iv){if(right==='S'||t<=0||s===0)return intrinsic(right,s,k); const v=Math.max(.005,iv)*Math.sqrt(t/365), disc=k*Math.exp(-.04*t/365), d1=Math.log(s/disc)/v+v/2,d2=d1-v; return Math.max(0,right==='C'?s*cdf(d1)-disc*cdf(d2):disc*cdf(-d2)-s*cdf(-d1));}
-export function dte(expiry, now=Date.now()){return Math.max(0,(Date.parse(expiry+'T21:00:00Z')-now)/DAY);}
+const exchangeZone = new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',timeZoneName:'shortOffset'});
+const expirationCache=new Map();
+export function expirationTime(expiry){
+ if(expirationCache.has(expiry))return expirationCache.get(expiry);
+ const utc=Date.parse(expiry+'T16:00:00Z');if(!Number.isFinite(utc))return NaN;
+ const offset=Number(exchangeZone.formatToParts(utc).find(p=>p.type==='timeZoneName').value.replace('GMT',''));
+ const time=utc-offset*3600000;
+ if(expirationCache.size>=512)expirationCache.delete(expirationCache.keys().next().value);
+ expirationCache.set(expiry,time);return time;
+}
+export function dte(expiry, now=Date.now()){return Math.max(0,(expirationTime(expiry)-now)/DAY);}
 export function pnl(legs, price, days=null, shift=0, now=Date.now()){
  return legs.reduce((sum,l)=>sum+l.qty*l.multiplier*((days===null?intrinsic(l.right,price,l.strike):model(l.right,price,l.strike,dte(l.expiry,now)-days,Math.max(.005,(l.iv??.25)+shift)))-l.premium),0);
 }
@@ -39,17 +49,19 @@ export function profile(legs){
 }
 export function createSpread(name,chains,spot,target=spot,width=5){
  const recipe=presets[name]; if(!recipe||!chains[0])return [];
- const used=new Set();
- return recipe.map(code=>{
+ const used=new Set(), selected=[];
+ const result=recipe.map((code,index)=>({code,index})).sort((a,b)=>Math.abs(+a.code.split(':')[1])-Math.abs(+b.code.split(':')[1])).map(({code,index})=>{
   const [right,n,q,i]=code.split(':'); const offset=+n,qty=+q;
-  if(right==='S') return {right,strike:0,expiry:'',premium:spot,qty,multiplier:100};
+  if(right==='S') return {index,leg:{right,strike:0,expiry:'',premium:spot,qty,multiplier:100}};
   const chain=chains[+(i||0)]; if(!chain)throw Error('This spread requires a later expiration.');
   const rows=chain.rows.filter(o=>o.right===right&&o.multiplier===100&&mid(o)!==null).sort((a,b)=>a.strike-b.strike);
+  const calendar=name.endsWith('Calendar')&&i;
   const center=[...rows].sort((a,b)=>Math.abs(a.strike-target)-Math.abs(b.strike-target))[0]?.strike;
-  const pick=rows.filter(o=>(!offset||Math.sign(o.strike-center)===Math.sign(offset))&&!used.has(o.id)).sort((a,b)=>Math.abs(a.strike-(center+offset*width))-Math.abs(b.strike-(center+offset*width)))[0];
+  const pick=rows.filter(o=>(!offset||Math.sign(o.strike-center)===Math.sign(offset))&&(!calendar||o.strike===selected[0]?.strike)&&!used.has(o.id)&&selected.filter(p=>p.expiry===chain.expiry).every(p=>p.offset===offset||Math.sign(o.strike-p.strike)===Math.sign(offset-p.offset))).sort((a,b)=>Math.abs(a.strike-(center+offset*width))-Math.abs(b.strike-(center+offset*width)))[0];
   if(!pick)throw Error('Not enough compatible priced strikes. Try another expiration or build manually.');
-  used.add(pick.id); return {...pick,qty,premium:mid(pick)};
+  used.add(pick.id); selected.push({...pick,offset}); return {index,leg:{...pick,qty,premium:mid(pick)}};
  });
+ return result.sort((a,b)=>a.index-b.index).map(x=>x.leg);
 }
 export function sizeTrade({equity,risk,unitRisk,fee=0,cap=equity,reserve=0}){
  if(!(unitRisk>0&&Number.isFinite(unitRisk)))return 0;

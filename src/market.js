@@ -1,4 +1,4 @@
-import {DAY,dte,model,mid} from '../public/engine.js';
+import {DAY,dte,expirationTime,model,mid} from '../public/engine.js';
 export const watch = {SPY:['SPDR S&P 500 ETF',592.74,.84],QQQ:['Invesco QQQ Trust',515.32,1.12],NVDA:['NVIDIA Corp.',138.27,2.34],AAPL:['Apple Inc.',232.48,-.38],TSLA:['Tesla Inc.',348.16,1.62],IWM:['iShares Russell 2000',224.73,-.22],MSFT:['Microsoft Corp.',428.31,.45],AMD:['Advanced Micro Devices',145.61,-1.06]};
 const arr=v=>Array.isArray(v)?v:v?[v]:[];
 const numeric=(v)=> (typeof v==='number'||typeof v==='string'&&v.trim())&&Number.isFinite(+v)?+v:null;
@@ -23,7 +23,7 @@ export function marketClient({fetcher=fetch,now=Date.now}={}){
   const r=await fetcher(`https://sandbox.tradier.com/v1/markets/${path}?${new URLSearchParams(params)}`,{headers:{Authorization:`Bearer ${token}`,Accept:'application/json'},signal:AbortSignal.timeout(8000),redirect:'error'});
   if(!r.ok)throw Error(`Tradier returned HTTP ${r.status}.`);return await r.json();
  }finally{active--;}}
- async function metadata(token,symbol){return remember('meta:'+symbol,async()=>{const [exp,quote]=await Promise.all([get(token,'options/expirations',{symbol,includeAllRoots:false}),get(token,'quotes',{symbols:symbol})]);const dates=arr(exp.expirations?.date).filter(d=>Date.parse(d+'T21:00:00Z')>now()).sort();const q=arr(quote.quotes?.quote)[0];const spot=numeric(q?.last);if(!(spot>0)||!dates.length)throw Error('No priced underlying or listed expirations from Tradier.');return {symbol,dates,spot,change:numeric(q.change_percentage),spotTime:numeric(q.trade_date),source:'Tradier sandbox (delayed)'};},60000);}
+ async function metadata(token,symbol){return remember('meta:'+symbol,async()=>{const [exp,quote]=await Promise.all([get(token,'options/expirations',{symbol,includeAllRoots:false}),get(token,'quotes',{symbols:symbol})]);const dates=arr(exp.expirations?.date).filter(d=>expirationTime(d)>now()).sort();const q=arr(quote.quotes?.quote)[0];const spot=numeric(q?.last);if(!(spot>0)||!dates.length)throw Error('No priced underlying or listed expirations from Tradier.');return {symbol,dates,spot,change:numeric(q.change_percentage),spotTime:numeric(q.trade_date),source:'Tradier sandbox (delayed)'};},60000);}
  return {async chain(token,symbol,expiry){
   if(!token)return remember('demo:'+symbol+':'+(expiry||'default'),()=>simulated(symbol,expiry,now()),60000);
   const meta=await metadata(token,symbol);expiry||=meta.dates.find(x=>dte(x,now())>=25)||meta.dates[0];if(!meta.dates.includes(expiry))throw Error('Expiration unavailable.');
