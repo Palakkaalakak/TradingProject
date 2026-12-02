@@ -1,0 +1,98 @@
+import {normalizedBars,optionScan,priceScan,scanStart} from '../public/research.js';
+
+export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market}){
+ const timestamp=()=>new Date().toISOString();
+ const unique=(error)=>/UNIQUE constraint failed/i.test(error.message);
+ async function portfolio(c,id){
+  if(id==null||id==='')return null;
+  const row=typeof id==='string'&&await query(c,"SELECT id FROM collections WHERE id=? AND account=? AND kind='portfolio'",id,uid(c)).first();
+  if(!row)throw fail('Portfolio not found.',404);
+  return row.id;
+ }
+ app.get('/api/work/collections',async c=>{
+  const {results}=await query(c,'SELECT id,kind,name,symbols FROM collections WHERE account=? ORDER BY kind,name',uid(c)).all();
+  return c.json({collections:results.map(r=>({...r,symbols:JSON.parse(r.symbols)}))});
+ });
+ async function writeCollection(c,id){
+  const b=await json(c),name=typeof b.name==='string'?b.name.trim():'', account=uid(c);
+  const current=id&&await query(c,'SELECT kind FROM collections WHERE id=? AND account=?',id,account).first();
+  if(id&&!current)throw fail('Collection not found.',404);
+  const kind=current?.kind??b.kind;
+  ok(name&&name.length<=64&&['portfolio','watchlist'].includes(kind),'Enter a name of up to 64 characters.');
+  const symbols=kind==='portfolio'?[]:b.symbols;
+  ok(Array.isArray(symbols)&&symbols.length<=24&&symbols.every(validSymbol),'Enter up to 24 valid symbols.');
+  const encoded=JSON.stringify([...new Set(symbols)]), result=id??crypto.randomUUID();
+  try{
+   if(id)await query(c,'UPDATE collections SET name=?,symbols=? WHERE id=? AND account=?',name,encoded,id,account).run();
+   else await query(c,'INSERT INTO collections VALUES (?,?,?,?,?)',result,account,kind,name,encoded).run();
+  }catch(error){if(unique(error))throw fail('A collection already has this name.',409);throw error;}
+  return c.json({id:result},id?200:201);
+ }
+ app.post('/api/work/collections',c=>writeCollection(c,null));
+ app.put('/api/work/collections/:id',c=>writeCollection(c,c.req.param('id')));
+ app.put('/api/work/trades/:id/portfolio',async c=>{
+  const b=await json(c), value=await portfolio(c,b.portfolio);
+  const r=await query(c,'UPDATE trades SET portfolio=? WHERE id=? AND account=?',value,c.req.param('id'),uid(c)).run();
+  if(!r.meta.changes)throw fail('Trade not found.',404);
+  return c.json({ok:true});
+ });
+ async function archive(c,chain){
+  if(chain.stale)throw fail('A stale chain cannot be saved as a new observation.',409);
+  const {rows,symbol,expiry,source,asOf,spot,spotTime,change}=chain;
+  const captured=timestamp(), bucket=new Date(Math.floor(Date.parse(asOf)/300000)*300000).toISOString(), id=crypto.randomUUID(), account=uid(c);
+  const identity=[account,symbol,expiry,source,bucket];
+  const existing=()=>query(c,'SELECT id FROM chain_snapshots WHERE account=? AND symbol=? AND expiry=? AND source=? AND bucket=?',...identity).first();
+  const prior=await existing();if(prior)return {id:prior.id,duplicate:true};
+  const details=JSON.stringify({spotTime:spotTime??null,change:change??null,contracts:rows.length,schema:1});
+  const batch=[query(c,'INSERT INTO chain_snapshots(id,account,symbol,expiry,source,bucket,as_of,captured,spot,details) VALUES (?,?,?,?,?,?,?,?,?,?)',id,...identity,asOf,captured,spot,details)];
+  // Smaller rows avoid the per-value D1 limit without dropping quoted strikes.
+  for(let i=0;i<rows.length;i+=125)batch.push(query(c,'INSERT INTO snapshot_chunks VALUES (?,?,?)',id,i/125,JSON.stringify(rows.slice(i,i+125))));
+  try{await c.env.DB.batch(batch);}catch(error){if(unique(error)){const other=await existing();if(other)return {id:other.id,duplicate:true};}throw error;}
+  return {id,duplicate:false};
+ }
+ const chainFor=(c,symbol,expiry,mode)=>market.chain(mode==='demo'?null:c.env.TRADIER_TOKEN,symbol,expiry);
+ app.get('/api/work/snapshots',async c=>{
+  const symbol=c.req.query('symbol')||'',before=c.req.query('before')||'9999',cursor=c.req.query('cursor')||'~';
+  ok(!symbol||validSymbol(symbol),'Invalid symbol.');
+  ok(before.length<=32&&cursor.length<=36,'Invalid snapshot cursor.');
+  const {results}=await query(c,`SELECT id,symbol,expiry,source,as_of,captured,spot,details FROM chain_snapshots
+    WHERE account=? AND (?='' OR symbol=?) AND (captured<? OR (captured=? AND id<?)) ORDER BY captured DESC,id DESC LIMIT 51`,uid(c),symbol,symbol,before,before,cursor).all();
+  const snapshots=results.slice(0,50).map(({details,...r})=>({...r,...JSON.parse(details)}));
+  return c.json({snapshots,more:results.length>50});
+ });
+ app.get('/api/work/snapshots/:id',async c=>{
+  const row=await query(c,'SELECT * FROM chain_snapshots WHERE id=? AND account=?',c.req.param('id'),uid(c)).first();
+  if(!row)throw fail('Snapshot not found.',404);
+  const {results}=await query(c,'SELECT rows FROM snapshot_chunks WHERE snapshot=? ORDER BY part',row.id).all();
+  const {account,bucket,details,...metadata}=row;
+  return c.json({snapshot:{...metadata,...JSON.parse(details),rows:results.flatMap(r=>JSON.parse(r.rows))}});
+ });
+ app.post('/api/work/snapshots',async c=>{
+  const b=await json(c);ok(validSymbol(b.symbol)&&validDate(b.expiry)&&['auto','demo'].includes(b.mode),'Choose a symbol, expiration and feed.');
+  let chain;try{chain=await chainFor(c,b.symbol,b.expiry,b.mode);}catch(error){throw fail(error.message,503);}
+  return c.json(await archive(c,chain),201);
+ });
+ app.post('/api/work/scan',async c=>{
+  const b=await json(c);
+  ok(validSymbol(b.symbol)&&['price','options','both'].includes(b.kind)&&(!b.expiry||validDate(b.expiry)),'Choose a valid symbol, screen and expiration.');
+  ok(b.bars==null||Array.isArray(b.bars)&&b.bars.length<=500,'Supply up to 500 daily bars.');
+  const result={symbol:b.symbol};
+  await Promise.all([
+   b.kind!=='options'&&(async()=>{
+    try{
+     const day=dayNY(), records=b.bars??await market.history(c.env.TRADIER_TOKEN,b.symbol,scanStart(day),day), bars=normalizedBars(records,day);
+     if(bars.length<2)throw Error('At least two completed weekday bars are required.');
+     result.price={source:b.bars?'User-supplied bars':'Tradier daily bars',asOf:bars.at(-1).date,hits:priceScan(bars),bars:bars.slice(-50)};
+    }catch(error){result.price={error:error.message};}
+   })(),
+   b.kind!=='price'&&(async()=>{
+    try{
+     const chain=await chainFor(c,b.symbol,b.expiry,b.mode);
+     result.options={expiry:chain.expiry,asOf:chain.asOf,source:chain.source,spot:chain.spot,stale:Boolean(chain.stale),...optionScan(chain)};
+    }catch(error){result.options={error:error.message};}
+   })()
+  ]);
+  return c.json(result);
+ });
+ return {portfolio,archive};
+}

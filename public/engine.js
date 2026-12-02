@@ -1,6 +1,7 @@
 export const accents=Object.freeze({green:'Green',blue:'Blue',violet:'Violet',amber:'Amber'});
 export const DAY = 86400000;
 export const presets = {
+ 'Jade Lizard': ['P:-1:-1','C:1:-1','C:2:1'],
  'Iron Condor': ['P:-2:1','P:-1:-1','C:1:-1','C:2:1'],
  'Bull Call Spread': ['C:0:1','C:1:-1'], 'Bear Put Spread': ['P:0:1','P:-1:-1'],
  'Bull Put Spread': ['P:-1:-1','P:-2:1'], 'Bear Call Spread': ['C:1:-1','C:2:1'],

@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-02 — Owner controls, research history and setup review
+
+- **Author:** AI coding assistant.
+- **Changes:** Added transactional owner setup, two-password scoped admin verification and account controls; portfolio and watchlist editing and assignment; tab and graph focus; a PAM, technical and options scanner; a setup reference library; realized P&L by individual and combined entry types; a trade what-if calculator and exportable option-chain history. Migration 0002 adds scoped sessions, collections, account audit and quote snapshots. Trade audit records the actor separately from the selected workspace.
+- **Verification:** Integration tests cover transactional bootstrap, timed one-use challenges, registration pause, account resets/revocation, workspace isolation, archival deduplication, and scanner partial data. Chromium checked mobile setup, portfolio/watchlist flows, scanner, guides, snapshot review, focus, journal what-if, overlapping entry P&L and elevated account controls.
+- **Open:** No hosted deploy, IBKR integration, real Tradier login, native Windows smoke test, or unattended market capture. Scanner rules are bounded proxies rather than complete course automation.
+
 ## 2026-12-02 — Mandatory workspace sign-in and saved accents
 
 - **Author:** AI coding assistant.

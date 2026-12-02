@@ -74,7 +74,7 @@ async function openBrowser() {
 }
 
 async function serve() {
-  const child = spawn(process.execPath, [wrangler, 'pages', 'dev', 'dist', '--ip', host, '--port', String(port)], { cwd: root, stdio: 'inherit', env });
+  const child = spawn(process.execPath, [wrangler, 'pages', 'dev', 'dist', '--ip', host, '--port', String(port), '--binding', 'VERDANT_LOCAL_SETUP=1'], { cwd: root, stdio: 'inherit', env });
   let stopped = false;
   const closing = done(child).catch(error => ({ error })).finally(() => { stopped = true; });
   let intentional = false;

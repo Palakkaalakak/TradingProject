@@ -23,3 +23,21 @@ dialog{width:min(640px,calc(100% - 24px));max-height:calc(100dvh - 30px);padding
 #gate-form .form-error:empty{display:none}
 .gate-card > button{margin-top:18px}
 .gate-note{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);margin-top:20px;padding-top:15px;font-size:12px}
+
+.sidebar{overflow-y:auto;overscroll-behavior:contain}
+.tool-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.collection-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:12px}
+.collection-card{border:1px solid var(--line);border-radius:9px;background:var(--inset);padding:14px;min-width:0}
+.collection-card h3,.guide-group h3{margin:0 0 7px;font:700 15px var(--head);overflow-wrap:anywhere}
+.collection-card h4{margin:12px 0 6px;color:var(--text)}
+.collection-card .tool-row,.guide-group,#scan-form>button,.settings-panel form>button{margin-top:12px}
+.evidence-chart{display:block;width:100%;max-height:130px;background:var(--panel);border-radius:6px;margin:8px 0}
+.snapshot-quotes{max-height:35vh}
+.focus-toolbar{display:flex;justify-content:flex-end;margin-bottom:7px}
+.focus-exit{display:none}
+body[data-focus="tab"] #shell{grid-template-columns:minmax(0,1fr)}
+body[data-focus="tab"] .sidebar,body[data-focus="tab"] .topbar{display:none}
+body[data-focus="tab"] #main{max-width:none}
+body[data-focus="payoff"] .chart-wrap,body[data-focus="analytics"] .history-curve{position:fixed;inset:0;z-index:15;overflow:auto;background:var(--panel);border-radius:0;margin:0;padding:clamp(12px,4vw,44px)}
+body[data-focus="payoff"] .chart-wrap .focus-exit,body[data-focus="analytics"] .history-curve .focus-exit{display:inline-flex}
+body[data-focus="payoff"] .payoff-svg,body[data-focus="analytics"] .history-curve svg{display:block;width:100%;height:auto;max-height:72vh}

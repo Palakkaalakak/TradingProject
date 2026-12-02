@@ -1,14 +1,10 @@
 import {Hono} from 'hono';
-import {getCookie,setCookie,deleteCookie} from 'hono/cookie';
+import {installResearch} from './research.js';
+import {installAuth} from './auth.js';
 import {marketClient,watch} from './market.js';
 import {accents,backfill,presets,sizeTrade,DAY} from '../public/engine.js';
-const app=new Hono(), market=marketClient(), enc=new TextEncoder();
+const app=new Hono(), market=marketClient();
 const now=()=>new Date().toISOString();
-const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('');
-const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
-const hash=async s=>hex(await crypto.subtle.digest('SHA-256',enc.encode(s)));
-const equal=(a,b)=>a.length===b.length&&[...a].reduce((n,c,i)=>n|(c.charCodeAt(0)^b.charCodeAt(i)),0)===0;
-async function digest(p,s){const key=await crypto.subtle.importKey('raw',enc.encode(p),'PBKDF2',false,['deriveBits']);return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:enc.encode(s),iterations:100000},key,256));}
 const query=(c,sql,...args)=>c.env.DB.prepare(sql).bind(...args);
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
 const ok=(truth,message)=>{if(!truth)throw fail(message);};
@@ -20,49 +16,23 @@ const dayNY=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',yea
 const uid=c=>c.get('account').id;
 const json=async c=>{ ok(c.req.header('content-type')?.split(';')[0]==='application/json','Expected JSON.'); const body=await c.req.text(); ok(body.length<=400000,'Request too large.'); try{return JSON.parse(body)??{};}catch{throw fail('Invalid JSON.');}};
 app.onError((e,c)=>{if(!e.status)console.error(e);return c.json({error:e.status?e.message:'Unexpected server error.'},e.status||500);});
-app.use('/api/*',async(c,next)=>{
- c.header('Cache-Control','no-store'); c.header('X-Content-Type-Options','nosniff');
- if(!['GET','HEAD'].includes(c.req.method)){
-  const origin=c.req.header('origin'); if((origin&&origin!==new URL(c.req.url).origin)||['cross-site','same-site'].includes(c.req.header('sec-fetch-site')))throw fail('Origin not allowed.',403);
- }
- const token=getCookie(c,'verdant');
- if(token&&/^[a-f0-9]{64}$/.test(token))c.set('account',await query(c,'SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account WHERE s.hash=? AND s.expires>?',await hash(token),Date.now()).first());
- await next();
-});
-app.get('/api/session',c=>{const a=c.get('account');return c.json({user:a?{email:a.email,role:a.role,settings:JSON.parse(a.settings)}:null,provider:Boolean(a&&c.env.TRADIER_TOKEN),legacyAdminSetup:Boolean(!a&&c.env.ADMIN_EMAIL&&c.env.ADMIN_SETUP_KEY)});});
-app.post('/api/auth/:action',async c=>{
- const action=c.req.param('action'); if(action==='logout'){const s=getCookie(c,'verdant');if(s)await query(c,'DELETE FROM sessions WHERE hash=?',await hash(s)).run();deleteCookie(c,'verdant',{path:'/'});return c.json({ok:true});}
- ok(['login','register'].includes(action),'Unknown action.');
- const body=await json(c), email=typeof body.email==='string'?body.email.trim().toLowerCase():'';
- ok(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)&&email.length<=254&&typeof body.password==='string'&&body.password.length>=12&&body.password.length<=128,'Enter an email and a password of 12–128 characters.');
- const window=Math.floor(Date.now()/900000), key=await hash(c.req.header('cf-connecting-ip')||'local');
- const limit=await query(c,`INSERT INTO auth_budget VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END, window=excluded.window RETURNING attempts`,key,window).first();
- if(limit.attempts>25)throw fail('Too many attempts. Try again in 15 minutes.',429);
- let a=await query(c,'SELECT * FROM accounts WHERE email=?',email).first();
- if(action==='register'){
-  if(a)throw fail('Could not create account. Try signing in.',409);
-  const admin=Boolean(c.env.ADMIN_EMAIL&&email===c.env.ADMIN_EMAIL.trim().toLowerCase());
-  if(admin&&(!c.env.ADMIN_SETUP_KEY||typeof body.setupKey!=='string'||!equal(await hash(body.setupKey),await hash(c.env.ADMIN_SETUP_KEY))))throw fail('A valid setup key is required for this account.',403);
-  const salt=random(), id=crypto.randomUUID(), role=admin?'admin':'member';
-  const created=await query(c,'INSERT OR IGNORE INTO accounts(id,email,digest,salt,role) VALUES(?,?,?,?,?)',id,email,await digest(body.password,salt),salt,role).run();
-  if(!created.meta.changes)throw fail('Could not create account. Try signing in.',409);a={id};
- }else{const test=await digest(body.password,a?.salt||'unavailable');if(!a||!equal(test,a.digest))throw fail('Incorrect email or password.',401);}
- const cookie=random(), expiry=7*DAY;
- await c.env.DB.batch([query(c,'DELETE FROM sessions WHERE expires<=?',Date.now()),query(c,'INSERT INTO sessions VALUES (?,?,?)',await hash(cookie),a.id,Date.now()+expiry)]);
- setCookie(c,'verdant',cookie,{path:'/',httpOnly:true,sameSite:'Strict',secure:new URL(c.req.url).protocol==='https:',maxAge:expiry/1000});return c.json({ok:true});
-});
-const requireAccount=async(c,next)=>{if(!c.get('account'))throw fail('Sign in to access this workspace.',401);await next();};
-app.use('/api/market',requireAccount);
-app.use('/api/chain',requireAccount);
-app.use('/api/work/*',requireAccount);
+installAuth(app,{query,json,ok,fail});
+const {portfolio,archive}=installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market});
 app.get('/api/market',c=>c.json({watch}));
 app.get('/api/chain',async c=>{
  const symbol=c.req.query('symbol')||'SPY', expiry=c.req.query('expiry');ok(validSymbol(symbol)&&(!expiry||validDate(expiry)),'Invalid symbol or expiration.');
- try{return c.json(await market.chain(c.req.query('mode')!=='demo'?c.env.TRADIER_TOKEN:null,symbol,expiry));}catch(e){throw fail(e.message,503);}
+ let chain;try{chain=await market.chain(c.req.query('mode')!=='demo'?c.env.TRADIER_TOKEN:null,symbol,expiry);}catch(e){throw fail(e.message,503);}
+ const settings=JSON.parse(c.get('account').settings);
+ if(!chain.stale&&chain.source!=='Simulated'&&settings.autoCapture!==false){
+  // Automatic archival must not add database latency to option-chain requests.
+  let execution;try{execution=c.executionCtx;}catch{/* In-process callers do not have an execution context. */}
+  if(execution?.waitUntil)execution.waitUntil(archive(c,chain).catch(e=>console.error('Automatic option capture failed:',e.message)));
+ }
+ return c.json(chain);
 });
 app.get('/api/work/trades',async c=>{
- const {results}=await query(c,`SELECT t.id,t.effective,t.recorded,t.payload,e.effective as exit_at,e.payload as exit_payload FROM trades t LEFT JOIN exits e ON e.trade=t.id WHERE t.account=? ORDER BY t.effective DESC,t.id`,uid(c)).all();
- return c.json({trades:results.map(({payload,exit_payload,exit_at,...t})=>({...JSON.parse(payload),...t,exit:exit_payload?{...JSON.parse(exit_payload),effective:exit_at}:null}))});
+ const {results}=await query(c,`SELECT t.id,t.effective,t.recorded,t.portfolio,t.payload,e.effective as exit_at,e.recorded as exit_recorded,e.payload as exit_payload FROM trades t LEFT JOIN exits e ON e.trade=t.id WHERE t.account=? ORDER BY t.effective DESC,t.id`,uid(c)).all();
+ return c.json({trades:results.map(({payload,exit_payload,exit_at,exit_recorded,...t})=>({...JSON.parse(payload),...t,exit:exit_payload?{...JSON.parse(exit_payload),effective:exit_at,recorded:exit_recorded}:null}))});
 });
 function tradeInput(b){
  ok(validSymbol(b.symbol)&&['Stock','Options'].includes(b.type)&&str(b.strategy,80),'Invalid instrument or strategy.');
@@ -77,8 +47,9 @@ app.post('/api/work/trades',async c=>{
  const b=await json(c),t=tradeInput(b),recorded=now(),id=crypto.randomUUID(),actor=c.get('account');let effective=recorded;
  if(b.effective){if(actor.role!=='admin')throw fail('Only administrators can backdate manual entries.',403);ok(str(b.reason,500),'Enter an audit reason.');effective=effectiveTime(b.effective);}
  ok(t.legs.every(l=>l.right==='S'||l.expiry>=effective.slice(0,10)),'A leg expires before this entry.');
- const sql=[query(c,'INSERT INTO trades VALUES (?,?,?,?,?)',id,actor.id,effective,recorded,JSON.stringify(t))];
- if(b.effective)sql.push(query(c,'INSERT INTO audit VALUES (?,?,?,?,?,?,?,?)',crypto.randomUUID(),actor.id,id,actor.id,'Backdated open',recorded,b.reason,JSON.stringify({effective,...t})));
+ const portfolioId=await portfolio(c,b.portfolio);
+ const sql=[query(c,'INSERT INTO trades(id,account,effective,recorded,payload,portfolio) VALUES (?,?,?,?,?,?)',id,actor.id,effective,recorded,JSON.stringify(t),portfolioId)];
+ if(b.effective)sql.push(query(c,'INSERT INTO audit VALUES (?,?,?,?,?,?,?,?)',crypto.randomUUID(),actor.id,id,actor.actor,'Backdated open',recorded,b.reason,JSON.stringify({effective,...t})));
  await c.env.DB.batch(sql);return c.json({id},201);
 });
 app.post('/api/work/trades/:id/close',async c=>{
@@ -88,17 +59,18 @@ app.post('/api/work/trades/:id/close',async c=>{
  const recorded=now();let effective=recorded;
  if(b.effective){if(actor.role!=='admin')throw fail('Only administrators can backdate manual exits.',403);ok(str(b.reason,500),'Enter an audit reason.');effective=effectiveTime(b.effective);}
  ok(effective>=row.effective,'Exit cannot precede the entry.');
- const payload=JSON.stringify({value:b.value,fee:b.fee,notes:String(b.notes??'').slice(0,2000)});
+ const payload=JSON.stringify({value:b.value,fee:b.fee,notes:String(b.notes??'').slice(0,2000),context:b.context&&typeof b.context==='object'?b.context:null});
  const statements=[query(c,'INSERT OR IGNORE INTO exits VALUES (?,?,?,?)',id,effective,recorded,payload)];
- if(b.effective)statements.push(query(c,'INSERT INTO audit SELECT ?,?,?,?,?,?,?,? WHERE changes()=1',crypto.randomUUID(),actor.id,id,actor.id,'Backdated close',recorded,b.reason,JSON.stringify({effective,...JSON.parse(payload)})));
+ if(b.effective)statements.push(query(c,'INSERT INTO audit SELECT ?,?,?,?,?,?,?,? WHERE changes()=1',crypto.randomUUID(),actor.id,id,actor.actor,'Backdated close',recorded,b.reason,JSON.stringify({effective,...JSON.parse(payload)})));
  const [r]=await c.env.DB.batch(statements);if(!r.meta.changes)throw fail('Trade is already closed.',409);return c.json({ok:true});
 });
-app.get('/api/work/audit',async c=>{if(c.get('account').role!=='admin')throw fail('Administrator access required.',403);return c.json({audit:(await query(c,'SELECT * FROM audit WHERE account=? ORDER BY recorded DESC',uid(c)).all()).results});});
+app.get('/api/work/audit',async c=>{if(c.get('account').role!=='admin')throw fail('Administrator access required.',403);return c.json({audit:(await query(c,'SELECT log.*,a.email AS actor_email FROM audit log LEFT JOIN accounts a ON a.id=log.actor WHERE log.account=? ORDER BY log.recorded DESC',uid(c)).all()).results});});
 app.put('/api/work/settings',async c=>{
  const b=await json(c);ok(num(b.equity,1,1e9)&&num(b.risk,.01,100)&&num(b.allocation,.01,100)&&num(b.width,.01,10000)&&num(b.fee,0,1000),'Invalid workspace defaults.');
  const accent=b.accent??JSON.parse(c.get('account').settings).accent??'green';
  ok(typeof accent==='string'&&Object.hasOwn(accents,accent),'Choose a supported accent color.');
- const settings={accent,equity:b.equity,risk:b.risk,allocation:b.allocation,width:b.width,fee:b.fee,target:num(b.target,.01,1e6)?b.target:null};
+ ok(b.autoCapture==null||typeof b.autoCapture==='boolean','Invalid automatic capture setting.');
+ const settings={accent,autoCapture:b.autoCapture??JSON.parse(c.get('account').settings).autoCapture??true,equity:b.equity,risk:b.risk,allocation:b.allocation,width:b.width,fee:b.fee,target:num(b.target,.01,1e6)?b.target:null};
  await query(c,'UPDATE accounts SET settings=? WHERE id=?',JSON.stringify(settings),uid(c)).run();return c.json({settings});
 });
 app.get('/api/work/plans',async c=>c.json({plans:(await query(c,'SELECT * FROM plans WHERE account=? ORDER BY created DESC',uid(c)).all()).results.map(({payload,account,...r})=>({...JSON.parse(payload),...r}))}));
@@ -129,7 +101,7 @@ app.post('/api/work/plans/:id/run',async c=>{
  const stamp=d=>`${d}T12:00:00.000Z`;
  const batch=[];
  if(!existing){const t={symbol:p.symbol,type:'Stock',strategy:long?'Long Stock':'Short Stock',qty:p.qty,fee:p.fee,entries:[{kind:'Custom',name:'Price-level automation'}],legs:[{right:'S',qty:long?1:-1,multiplier:1,premium:result.entry.price}],category:'Automation',tags:'',notes:'Estimated session fill. Exact time unknown.',source:'Historical simulation',risk:Math.abs(p.entry-p.stop)*p.qty,stop:p.stop,target:p.target,context:{provenance,plan:p}};
-  batch.push(query(c,'INSERT OR IGNORE INTO trades VALUES(?,?,?,?,?)',tradeId,account,stamp(result.entry.date),recorded,JSON.stringify(t)));
+  batch.push(query(c,'INSERT OR IGNORE INTO trades(id,account,effective,recorded,payload) VALUES(?,?,?,?,?)',tradeId,account,stamp(result.entry.date),recorded,JSON.stringify(t)));
   batch.push(query(c,'UPDATE plans SET trade=? WHERE id=? AND account=? AND trade IS NULL',tradeId,id,account));}
  if(result.exit){const x=result.exit;batch.push(query(c,`INSERT OR IGNORE INTO exits SELECT id,?,?,? FROM trades WHERE id=? AND account=? AND effective=?`,stamp(x.date),recorded,JSON.stringify({value:x.price*(long?1:-1),fee:p.fee,notes:`${x.reason}. Estimated session fill; exact time unknown.${result.ambiguous?' Both exits touched; assumed stop first.':''}`,provenance}),tradeId,account,existing?.effective||stamp(result.entry.date)));}
  const changes=batch.length?(await c.env.DB.batch(batch)).some(r=>r.meta.changes):false;return c.json({...result,applied:changes,note:changes?'Estimated fills recorded.':'No new fills.'});
