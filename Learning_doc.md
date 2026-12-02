@@ -10,7 +10,7 @@ This is the reusable engineering handbook, not the change timeline. See [AGENTS.
 
 ## UI and ownership
 
-- The sidebar, canvas, cards, and dialogs are charcoal/gray. Use the `--accent*` CSS tokens for blue selection, links, actions, focus, and charts. Use `--gain` and `--red` for financial outcomes or explicit warnings, not as general theme colors. The inline payoff SVG uses the same token as CSS. Keep the browser chrome/theme color and favicon aligned with the palette in `public/index.html`. Review desktop and phone layouts and verify contrast and keyboard focus instead of patching individual screens with new palette overrides.
+- The sidebar, canvas, cards, and dialogs are charcoal/gray. Use the `--accent*` CSS tokens for green selection, links, actions, focus, and charts. Use `--gain` and `--red` for financial outcomes or explicit warnings, not as general theme colors. The inline payoff SVG uses the same token as CSS. Keep the browser chrome/theme color and favicon aligned with the palette in `public/index.html`. Review desktop and phone layouts and verify contrast and keyboard focus instead of patching individual screens with new palette overrides.
 - `public/app.js` owns UI state, routes, and forms. `public/engine.js` owns deterministic strategy, payoff, sizing, and replay math shared by browser and server. `src/market.js` normalizes provider and demo data, scopes chain requests to one expiration, and handles short caches and shared in-flight work. `src/index.js` owns API, sessions, workspace access, and ledger writes. The durable schema lives in `migrations/`.
 
 ## Market data, paper execution, and tests

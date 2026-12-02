@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-02 — Green workspace accents
+
+- **Author:** AI coding assistant.
+- **Changes:** Switched the workspace highlight palette, chart marker, ticker tint, and favicon from blue to green in `public/style.css` and `public/index.html`. Kept the charcoal surfaces and gain/loss colors unchanged; updated the theme guidance in `Learning_doc.md`.
+- **Verification:** All 11 automated tests, production build, and `git diff --check` passed. Checked green accent tokens, contrast on key surfaces, and favicon color parity in built assets. Chromium loaded the preview through the payoff chart without console messages.
+- **Open:** No production deployment was performed.
+
 ## 2026-12-02 — Charcoal and blue theme, Windows launchers, contributor workflow
 
 - **Author:** AI coding assistant.
