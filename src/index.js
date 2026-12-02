@@ -14,6 +14,33 @@ const validSymbol=s=>typeof s==='string'&&/^[A-Z][A-Z0-9.-]{0,9}$/.test(s);
 const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const dayNY=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const uid=c=>c.get('account').id;
+const entryClock=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',weekday:'long',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+function entrySnapshot(effective,recorded,method,labels={}){
+ const parts=Object.fromEntries(entryClock.formatToParts(new Date(effective)).map(p=>[p.type,p.value]));
+ const date=`${parts.year}-${parts.month}-${parts.day}`, tradeDate=method==='historical-replay'?effective.slice(0,10):date;
+ return {version:1,method,effective,recorded,entryDateNY:tradeDate,weekdayNY:parts.weekday,timeNY:method==='historical-replay'?null:`${parts.hour}:${parts.minute}:${parts.second}`,labels,company:null,market:{status:'missing'}};
+}
+const label=(v,max=100)=>typeof v==='string'?v.trim().replace(/\s+/g,' ').slice(0,max)||null:null;
+function entryLabels(b){
+ return {sector:label(b?.sector),industry:label(b?.industry),catalyst:label(b?.catalyst),conditions:[...new Set((label(b?.conditions,500)||'').split(',').map(x=>label(x)?.toLowerCase()).filter(Boolean))].slice(0,12)};
+}
+async function manualSnapshot(c,t,b,effective,recorded){
+ const snapshot=entrySnapshot(effective,recorded,b.effective?'manual-backdated':'manual',entryLabels(b.entryLabels));
+ if(b.effective){snapshot.market.status='not-captured-for-backdated-entry';return snapshot;}
+ try{
+  const {company,...quotes}=await market.entryQuotes(b.snapshotMode==='demo'?null:c.env.TRADIER_TOKEN,t.symbol,effective);
+  snapshot.company=company;
+  snapshot.market={status:quotes.security.status,checkedAt:now(),...quotes};
+ }catch{snapshot.market={status:'provider-unavailable',source:'Tradier sandbox',checkedAt:now()};}
+ return snapshot;
+}
+function replaySnapshot(effective,recorded,bars,source){
+ const snapshot=entrySnapshot(effective,recorded,'historical-replay');
+ // Entry-day high, low and close were not necessarily known at the estimated fill.
+ const prior=bars.filter(bar=>bar.date<snapshot.entryDateNY&&[bar.open,bar.high,bar.low,bar.close].every(v=>num(v,.001,1e6))&&bar.low<=Math.min(bar.open,bar.close)&&bar.high>=Math.max(bar.open,bar.close)).sort((a,b)=>b.date.localeCompare(a.date))[0];
+ snapshot.market={status:prior?'prior-session':'missing',source,priorSession:prior?{date:prior.date,open:prior.open,high:prior.high,low:prior.low,close:prior.close,volume:num(prior.volume,0,1e15)?prior.volume:null}:null};
+ return snapshot;
+}
 const json=async c=>{ ok(c.req.header('content-type')?.split(';')[0]==='application/json','Expected JSON.'); const body=await c.req.text(); ok(body.length<=400000,'Request too large.'); try{return JSON.parse(body)??{};}catch{throw fail('Invalid JSON.');}};
 app.onError((e,c)=>{if(!e.status)console.error(e);return c.json({error:e.status?e.message:'Unexpected server error.'},e.status||500);});
 installAuth(app,{query,json,ok,fail});
@@ -48,6 +75,7 @@ app.post('/api/work/trades',async c=>{
  if(b.effective){if(actor.role!=='admin')throw fail('Only administrators can backdate manual entries.',403);ok(str(b.reason,500),'Enter an audit reason.');effective=effectiveTime(b.effective);}
  ok(t.legs.every(l=>l.right==='S'||l.expiry>=effective.slice(0,10)),'A leg expires before this entry.');
  const portfolioId=await portfolio(c,b.portfolio);
+ t.entrySnapshot=await manualSnapshot(c,t,b,effective,recorded);
  const sql=[query(c,'INSERT INTO trades(id,account,effective,recorded,payload,portfolio) VALUES (?,?,?,?,?,?)',id,actor.id,effective,recorded,JSON.stringify(t),portfolioId)];
  if(b.effective)sql.push(query(c,'INSERT INTO audit VALUES (?,?,?,?,?,?,?,?)',crypto.randomUUID(),actor.id,id,actor.actor,'Backdated open',recorded,b.reason,JSON.stringify({effective,...t})));
  await c.env.DB.batch(sql);return c.json({id},201);
@@ -101,6 +129,7 @@ app.post('/api/work/plans/:id/run',async c=>{
  const stamp=d=>`${d}T12:00:00.000Z`;
  const batch=[];
  if(!existing){const t={symbol:p.symbol,type:'Stock',strategy:long?'Long Stock':'Short Stock',qty:p.qty,fee:p.fee,entries:[{kind:'Custom',name:'Price-level automation'}],legs:[{right:'S',qty:long?1:-1,multiplier:1,premium:result.entry.price}],category:'Automation',tags:'',notes:'Estimated session fill. Exact time unknown.',source:'Historical simulation',risk:Math.abs(p.entry-p.stop)*p.qty,stop:p.stop,target:p.target,context:{provenance,plan:p}};
+  t.entrySnapshot=replaySnapshot(stamp(result.entry.date),recorded,bars,provenance);
   batch.push(query(c,'INSERT OR IGNORE INTO trades(id,account,effective,recorded,payload) VALUES(?,?,?,?,?)',tradeId,account,stamp(result.entry.date),recorded,JSON.stringify(t)));
   batch.push(query(c,'UPDATE plans SET trade=? WHERE id=? AND account=? AND trade IS NULL',tradeId,id,account));}
  if(result.exit){const x=result.exit;batch.push(query(c,`INSERT OR IGNORE INTO exits SELECT id,?,?,? FROM trades WHERE id=? AND account=? AND effective=?`,stamp(x.date),recorded,JSON.stringify({value:x.price*(long?1:-1),fee:p.fee,notes:`${x.reason}. Estimated session fill; exact time unknown.${result.ambiguous?' Both exits touched; assumed stop first.':''}`,provenance}),tradeId,account,existing?.effective||stamp(result.entry.date)));}

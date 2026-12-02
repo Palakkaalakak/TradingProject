@@ -1,6 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {presets,profile,pnl,mid,model,expirationTime,createSpread,sizeTrade,backfill} from '../public/engine.js';
+import {presets,profile,pnl,mid,model,expirationTime,createSpread,sizeTrade,backfill,entryGroups} from '../public/engine.js';
+
+test('entry quotes preserve provenance and exclude stale, undated and future quotes from movement groups',async()=>{
+ const effective='2026-12-02T16:00:00Z',at=Date.parse(effective);
+ const q={last:'100.25',change_percentage:'0',volume:'500',average_volume:'700',trade_date:at-15*60000};
+ const client=marketClient({fetcher:async url=>{
+  assert.equal(new URL(url).searchParams.get('symbols'),'AAPL,SPY,QQQ,IWM');
+  return Response.json({quotes:{quote:[{...q,symbol:'AAPL',type:'stock',exch:'Q',description:'Apple Inc.'},{...q,symbol:'SPY',trade_date:at-31*60000},{...q,symbol:'QQQ',trade_date:at+1},{...q,symbol:'IWM',trade_date:null}]}});
+ }});
+ const {company,...market}=await client.entryQuotes('mock','AAPL',effective);
+ assert.deepEqual(company,{name:'Apple Inc.',type:'stock',exchange:'Q',source:'Tradier sandbox'});
+ assert.equal(market.security.status,'delayed');assert.equal(market.security.changePct,0);assert.equal(market.security.volume,500);
+ assert.deepEqual(market.benchmarks.map(q=>q.status),['stale','after-entry','missing']);
+ assert.equal(market.benchmarks[1].last,null);
+ assert.deepEqual(entryGroups({company,market},'symbolMove'),['Within ±0.25% · Tradier delayed']);
+ assert.deepEqual(entryGroups({company,market},'benchmarkMove'),['Not captured']);
+ const demo=await client.entryQuotes(null,'UNKNOWN',effective);
+ assert.equal(demo.security.status,'missing');assert.equal(demo.company,null);
+ assert.deepEqual(entryGroups({market:demo},'benchmarkMove'),['Up 0.25–1% · Simulated reference']);
+ assert.deepEqual(entryGroups(null,'sector'),['Not captured']);
+ assert.deepEqual(entryGroups({timeNY:null},'timeNY'),['Not captured']);
+ assert.deepEqual(entryGroups({timeNY:'09:29:59'},'timeNY'),['Before 9:30']);
+});
 import {marketClient,simulated,tradierChain,watch} from '../src/market.js';
 const date='2026-12-18', later='2027-01-15', now=Date.parse('2026-12-02T15:00:00Z');
 const leg=(right,strike,qty,premium,expiry=date)=>({right,strike,qty,premium,expiry,multiplier:100});

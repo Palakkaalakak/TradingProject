@@ -8,6 +8,12 @@ Add a dated entry here in the same change set as every contribution. Newest entr
 - **Changes:** Added transactional owner setup, two-password scoped admin verification and account controls; portfolio and watchlist editing and assignment; tab and graph focus; a PAM, technical and options scanner; a setup reference library; realized P&L by individual and combined entry types; a trade what-if calculator and exportable option-chain history. Migration 0002 adds scoped sessions, collections, account audit and quote snapshots. Trade audit records the actor separately from the selected workspace.
 - **Verification:** Integration tests cover transactional bootstrap, timed one-use challenges, registration pause, account resets/revocation, workspace isolation, archival deduplication, and scanner partial data. Chromium checked mobile setup, portfolio/watchlist flows, scanner, guides, snapshot review, focus, journal what-if, overlapping entry P&L and elevated account controls.
 - **Open:** No hosted deploy, IBKR integration, real Tradier login, native Windows smoke test, or unattended market capture. Scanner rules are bounded proxies rather than complete course automation.
+## 2026-12-02 — Trade-entry snapshots and outcome comparisons
+
+- **Author:** AI coding assistant.
+- **Changes:** Saved versioned entry context with paper trades: New York timing, available company and benchmark observations, optional manually entered characteristics, and a pre-entry bar for historical replays when available. Journal Details and export expose the snapshot, and Analytics compares the share of winners and losers for each group. Existing trade records were not rewritten.
+- **Verification:** 14 automated tests, production build and `git diff --check` passed. Chromium at 375 px verified logging and closing two simulated trades, journal details, JSON export, and winner/loser shares by sector without page overflow or browser errors.
+- **Open:** No real Tradier token or production deployment was used; provider coverage was tested with fixtures only.
 
 ## 2026-12-02 — Mandatory workspace sign-in and saved accents
 
