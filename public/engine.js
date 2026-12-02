@@ -1,3 +1,4 @@
+export const accents=Object.freeze({green:'Green',blue:'Blue',violet:'Violet',amber:'Amber'});
 export const DAY = 86400000;
 export const presets = {
  'Iron Condor': ['P:-2:1','P:-1:-1','C:1:-1','C:2:1'],

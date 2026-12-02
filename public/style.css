@@ -9,3 +9,17 @@ dialog{width:min(640px,calc(100% - 24px));max-height:calc(100dvh - 30px);padding
 @media(min-width:951px) and (max-height:1020px){main{padding-top:22px}.intro{margin-bottom:18px}.stats{margin-bottom:17px}.stat{padding-block:10px}.chain th,.chain td{height:24px}.quote{padding-block:2px}.payoff-svg{max-height:180px}}
 @media(max-width:680px){.mobile-menu[aria-expanded=true]{position:fixed;top:12px;left:min(195px,calc(82vw - 40px));color:var(--accent);background:var(--accent-soft)}.identity small{line-height:1.4}.records th,.records td{padding-inline:10px}.scenario input:not([type=checkbox]),.scenario select{min-height:25px}.chain .quote{min-height:26px}.chart-wrap{margin-inline:11px}.panel-head,.chain-tools{padding-inline:11px}.underlying,.chain-table,.pay-metrics,.strategy-line{margin-inline:11px}}
 @media(max-width:680px){.chain-tools{grid-template-columns:minmax(83px,.8fr) minmax(118px,1.45fr) minmax(68px,.75fr)}.ticker-form>svg{display:none}.ticker-form input{letter-spacing:-.03em}.symbol-search input{font-size:12px}}
+
+/* Account accents affect controls and chart markers, not gain/loss colors. */
+:root[data-accent="blue"]{--accent:#8fc5ff;--accent-ink:#101f31;--accent-soft:#203349;--accent-line:#385a7b;--accent-strong:#2a455e;--accent-hover:#b0d7ff;--spot-marker:#7ca9d8}
+:root[data-accent="violet"]{--accent:#c5adff;--accent-ink:#231936;--accent-soft:#322644;--accent-line:#5b4676;--accent-strong:#47345f;--accent-hover:#dccbff;--spot-marker:#a68ccd}
+:root[data-accent="amber"]{--accent:#f5c778;--accent-ink:#2c2010;--accent-soft:#392d1d;--accent-line:#6a5331;--accent-strong:#503e25;--accent-hover:#ffda9c;--spot-marker:#c9a260}
+.gate{grid-column:1/-1;display:grid;place-items:center;padding:24px;min-width:0}
+.gate-card{width:min(100%,420px);padding:clamp(22px,5vw,36px)}
+.gate-brand{padding:0 0 24px}
+.gate-card h1{font-size:clamp(23px,6vw,30px);margin:0 0 8px}
+#gate-form{display:grid;gap:12px;margin-top:22px}
+#gate-form label{display:grid;gap:5px;color:var(--muted)}
+#gate-form .form-error:empty{display:none}
+.gate-card > button{margin-top:18px}
+.gate-note{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line);margin-top:20px;padding-top:15px;font-size:12px}

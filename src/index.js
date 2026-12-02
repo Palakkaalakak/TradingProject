@@ -1,7 +1,7 @@
 import {Hono} from 'hono';
 import {getCookie,setCookie,deleteCookie} from 'hono/cookie';
 import {marketClient,watch} from './market.js';
-import {backfill,presets,sizeTrade,DAY} from '../public/engine.js';
+import {accents,backfill,presets,sizeTrade,DAY} from '../public/engine.js';
 const app=new Hono(), market=marketClient(), enc=new TextEncoder();
 const now=()=>new Date().toISOString();
 const hex=b=>Array.from(new Uint8Array(b),n=>n.toString(16).padStart(2,'0')).join('');
@@ -29,7 +29,7 @@ app.use('/api/*',async(c,next)=>{
  if(token&&/^[a-f0-9]{64}$/.test(token))c.set('account',await query(c,'SELECT a.* FROM sessions s JOIN accounts a ON a.id=s.account WHERE s.hash=? AND s.expires>?',await hash(token),Date.now()).first());
  await next();
 });
-app.get('/api/session',c=>{const a=c.get('account');return c.json({user:a?{email:a.email,role:a.role,settings:JSON.parse(a.settings)}:null,provider:Boolean(a&&c.env.TRADIER_TOKEN)});});
+app.get('/api/session',c=>{const a=c.get('account');return c.json({user:a?{email:a.email,role:a.role,settings:JSON.parse(a.settings)}:null,provider:Boolean(a&&c.env.TRADIER_TOKEN),legacyAdminSetup:Boolean(!a&&c.env.ADMIN_EMAIL&&c.env.ADMIN_SETUP_KEY)});});
 app.post('/api/auth/:action',async c=>{
  const action=c.req.param('action'); if(action==='logout'){const s=getCookie(c,'verdant');if(s)await query(c,'DELETE FROM sessions WHERE hash=?',await hash(s)).run();deleteCookie(c,'verdant',{path:'/'});return c.json({ok:true});}
  ok(['login','register'].includes(action),'Unknown action.');
@@ -51,12 +51,15 @@ app.post('/api/auth/:action',async c=>{
  await c.env.DB.batch([query(c,'DELETE FROM sessions WHERE expires<=?',Date.now()),query(c,'INSERT INTO sessions VALUES (?,?,?)',await hash(cookie),a.id,Date.now()+expiry)]);
  setCookie(c,'verdant',cookie,{path:'/',httpOnly:true,sameSite:'Strict',secure:new URL(c.req.url).protocol==='https:',maxAge:expiry/1000});return c.json({ok:true});
 });
+const requireAccount=async(c,next)=>{if(!c.get('account'))throw fail('Sign in to access this workspace.',401);await next();};
+app.use('/api/market',requireAccount);
+app.use('/api/chain',requireAccount);
+app.use('/api/work/*',requireAccount);
 app.get('/api/market',c=>c.json({watch}));
 app.get('/api/chain',async c=>{
  const symbol=c.req.query('symbol')||'SPY', expiry=c.req.query('expiry');ok(validSymbol(symbol)&&(!expiry||validDate(expiry)),'Invalid symbol or expiration.');
- try{return c.json(await market.chain(c.get('account')&&c.req.query('mode')!=='demo'?c.env.TRADIER_TOKEN:null,symbol,expiry));}catch(e){throw fail(e.message,503);}
+ try{return c.json(await market.chain(c.req.query('mode')!=='demo'?c.env.TRADIER_TOKEN:null,symbol,expiry));}catch(e){throw fail(e.message,503);}
 });
-app.use('/api/work/*',async(c,next)=>{if(!c.get('account'))throw fail('Sign in to access this workspace.',401);await next();});
 app.get('/api/work/trades',async c=>{
  const {results}=await query(c,`SELECT t.id,t.effective,t.recorded,t.payload,e.effective as exit_at,e.payload as exit_payload FROM trades t LEFT JOIN exits e ON e.trade=t.id WHERE t.account=? ORDER BY t.effective DESC,t.id`,uid(c)).all();
  return c.json({trades:results.map(({payload,exit_payload,exit_at,...t})=>({...JSON.parse(payload),...t,exit:exit_payload?{...JSON.parse(exit_payload),effective:exit_at}:null}))});
@@ -93,7 +96,9 @@ app.post('/api/work/trades/:id/close',async c=>{
 app.get('/api/work/audit',async c=>{if(c.get('account').role!=='admin')throw fail('Administrator access required.',403);return c.json({audit:(await query(c,'SELECT * FROM audit WHERE account=? ORDER BY recorded DESC',uid(c)).all()).results});});
 app.put('/api/work/settings',async c=>{
  const b=await json(c);ok(num(b.equity,1,1e9)&&num(b.risk,.01,100)&&num(b.allocation,.01,100)&&num(b.width,.01,10000)&&num(b.fee,0,1000),'Invalid workspace defaults.');
- const settings={equity:b.equity,risk:b.risk,allocation:b.allocation,width:b.width,fee:b.fee,target:num(b.target,.01,1e6)?b.target:null};
+ const accent=b.accent??JSON.parse(c.get('account').settings).accent??'green';
+ ok(typeof accent==='string'&&Object.hasOwn(accents,accent),'Choose a supported accent color.');
+ const settings={accent,equity:b.equity,risk:b.risk,allocation:b.allocation,width:b.width,fee:b.fee,target:num(b.target,.01,1e6)?b.target:null};
  await query(c,'UPDATE accounts SET settings=? WHERE id=?',JSON.stringify(settings),uid(c)).run();return c.json({settings});
 });
 app.get('/api/work/plans',async c=>c.json({plans:(await query(c,'SELECT * FROM plans WHERE account=? ORDER BY created DESC',uid(c)).all()).results.map(({payload,account,...r})=>({...JSON.parse(payload),...r}))}));

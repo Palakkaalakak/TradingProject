@@ -6,6 +6,33 @@ import app from '../src/index.js';
 const payload={symbol:'SPY',type:'Stock',strategy:'Long Stock',qty:10,fee:1,entries:[{kind:'PAM',name:'User setup'},{kind:'Technical',name:'Breakout'}],legs:[{right:'S',qty:1,multiplier:1,premium:100}]};
 function database(){const sql=new DatabaseSync(':memory:');sql.exec(readFileSync(new URL('../migrations/0001_initial.sql',import.meta.url),'utf8'));
  return {prepare(text){const stmt=sql.prepare(text);return {bind(...args){return {first:()=>stmt.get(...args)||null,all:()=>({results:stmt.all(...args)}),run:()=>({meta:stmt.run(...args)})};}};},batch(stmts){sql.exec('BEGIN');try{const results=stmts.map(s=>s.run());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};}
+test('workspace and market endpoints require an active account; accents are scoped to it',async()=>{
+ const env={DB:database()};
+ const request=(path,method='GET',body,cookie)=>app.request(`https://test.example/api/${path}`,{
+  method,headers:{...(body?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{})},body:body?JSON.stringify(body):undefined
+ },env);
+ const routes=['work/trades','market','chain?symbol=SPY'];
+ for(const path of routes)assert.equal((await request(path)).status,401,path);
+ assert.equal((await (await request('session')).json()).user,null);
+ assert.equal((await request('ready')).status,200);
+ const register=async email=>{
+  const res=await request('auth/register','POST',{email,password:'a unique test password'});
+  assert.equal(res.status,200);
+  return res.headers.get('set-cookie').split(';')[0];
+ };
+ const first=await register('appearance@example.test'),second=await register('another@example.test');
+ for(const path of routes)assert.equal((await request(path,'GET',undefined,first)).status,200,path);
+ const defaults={equity:50000,risk:1,allocation:20,width:5,fee:0};
+ assert.equal((await request('work/settings','PUT',{...defaults,accent:'constructor'},first)).status,400);
+ assert.equal((await request('work/settings','PUT',{...defaults,accent:'violet'},first)).status,200);
+ assert.equal((await request('work/settings','PUT',{...defaults,width:10},first)).status,200);
+ const session=async cookie=>(await (await request('session','GET',undefined,cookie)).json()).user;
+ assert.equal((await session(first)).settings.accent,'violet');
+ assert.deepEqual((await session(second)).settings,{});
+ assert.equal((await request('auth/logout','POST',{},first)).status,200);
+ assert.equal(await session(first),null);
+ for(const path of routes)assert.equal((await request(path,'GET',undefined,first)).status,401,path);
+});
 test('auth, account partitioning, admin timestamps and exactly one exit',async()=>{
  const env={DB:database(),ADMIN_EMAIL:'admin@example.test',ADMIN_SETUP_KEY:'test-only-secret'};
  const request=(path,{method='GET',data,cookie,origin}={})=>app.request('https://test.example/api/'+path,{method,headers:{...(data?{'Content-Type':'application/json'}:{}),...(cookie?{Cookie:cookie}:{}),...(origin?{Origin:origin}:{})},body:data?JSON.stringify(data):undefined},env);

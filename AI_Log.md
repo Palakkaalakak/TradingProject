@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-02 — Mandatory workspace sign-in and saved accents
+
+- **Author:** AI coding assistant.
+- **Changes:** Restored the sign-in portion of the previously uncommitted work. Removed guest workspace rendering, required an active session for market and workspace APIs, and saved the chosen accent alongside the account’s defaults while preserving the charcoal surfaces.
+- **Verification:** 12 automated tests, production build and `git diff --check` passed. Chromium used built assets and an isolated SQLite-backed API to check a gated deep link, no guest market requests, 375 px layout, registration, accent persistence, sign-out, rejected password and sign-in.
+- **Open:** One-time owner bootstrap, two-password elevation, account controls, portfolio/watchlist tools, focus modes, and scanner were absent from the resumed checkout and are not included in this round. No production deploy or real Tradier verification.
+
 ## 2026-12-02 — Preserve the original reference uploads
 
 - **Author:** AI coding assistant.
