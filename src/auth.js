@@ -7,7 +7,12 @@ const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
 const hash=async value=>hex(await crypto.subtle.digest('SHA-256',encoder.encode(value)));
 const equal=(a,b)=>a.length===b.length&&[...a].reduce((n,c,i)=>n|(c.charCodeAt(0)^b.charCodeAt(i)),0)===0;
 const password=value=>typeof value==='string'&&value.length>=12&&value.length<=128;
-const emailAddress=value=>typeof value==='string'&&value.length<=254&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim())?value.trim().toLowerCase():null;
+function usernameKey(value){
+ const candidate=typeof value==='string'?value.trim():'';
+ return /^[A-Za-z0-9][A-Za-z0-9_.-]{2,47}$/.test(candidate)?candidate.toLowerCase():null;
+}
+const usernameHint='Use 3–48 letters, numbers, dots, underscores or hyphens, starting with a letter or number.';
+const loginKey=value=>typeof value==='string'&&value.length<=254?value.trim().toLowerCase():'';
 const stamp=()=>new Date().toISOString();
 async function digest(value,salt){
  const key=await crypto.subtle.importKey('raw',encoder.encode(value),'PBKDF2',false,['deriveBits']);
@@ -20,7 +25,12 @@ async function matches(value,record){
 
 export function installAuth(app,{query,json,ok,fail}){
  const getInstall=c=>query(c,'SELECT * FROM installation WHERE id=1').first();
- const getAccount=(c,email)=>query(c,'SELECT * FROM accounts WHERE email=?',email).first();
+ const getAccount=(c,username)=>query(c,'SELECT * FROM accounts WHERE username=?',username).first();
+ function findLogin(c,username,login){
+  if(username)return getAccount(c,username);
+  // An old address can identify an existing account, but cannot create one.
+  return login.includes('@')?query(c,'SELECT * FROM accounts WHERE legacy_login=?',login).first():null;
+ }
  const options=c=>({path:'/',httpOnly:true,sameSite:'Strict',secure:new URL(c.req.url).protocol==='https:'});
  const localSetup=c=>String(c.env.VERDANT_LOCAL_SETUP)==='1'&&['127.0.0.1','localhost','[::1]'].includes(new URL(c.req.url).hostname);
  const event=(c,actor,workspace,action)=>query(c,'INSERT INTO account_events VALUES (?,?,?,?,?)',crypto.randomUUID(),actor,workspace,action,stamp());
@@ -43,7 +53,7 @@ export function installAuth(app,{query,json,ok,fail}){
   }
   const token=getCookie(c,'verdant');
   if(token&&/^[a-f0-9]{64}$/.test(token)){
-   const row=await query(c,`SELECT w.id,w.email,w.settings,s.account actor,s.workspace elevated,a.email actor_email
+   const row=await query(c,`SELECT w.id,w.username,w.settings,s.account actor,s.workspace elevated,a.username actor_username
     FROM sessions s JOIN accounts a ON a.id=s.account JOIN accounts w ON w.id=COALESCE(s.workspace,s.account)
     WHERE s.hash=? AND s.expires>? AND a.disabled=0 AND w.disabled=0
     AND (s.workspace IS NULL OR s.account=(SELECT owner FROM installation WHERE id=1))`,await hash(token),Date.now()).first();
@@ -55,7 +65,7 @@ export function installAuth(app,{query,json,ok,fail}){
  for(const path of ['/api/market','/api/chain','/api/work/*'])app.use(path,requireAccount);
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
-  return c.json({user:a?{email:a.email,role:a.role,actor:a.actor_email,settings:JSON.parse(a.settings)}:null,
+  return c.json({user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
    provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:localSetup(c)||Boolean(c.env.BOOTSTRAP_KEY),
    setupKey:!localSetup(c),registration:config?.registration===1});
  });
@@ -77,18 +87,19 @@ export function installAuth(app,{query,json,ok,fail}){
    if(!challenge||!valid||!target||target.disabled)throw fail('Verification failed. Start again.',401);
    return issue(c,config.owner,challenge.workspace);
   }
-  const email=emailAddress(b.email);
-  ok(email&&password(b.password),'Enter an email and a password of 12–128 characters.');
-  const existing=await getAccount(c,email);
+  const login=loginKey(b.username), username=usernameKey(b.username);
+  ok(login&&password(b.password),'Enter a username and a password of 12–128 characters.');
+  if(action==='register'||(action==='setup'&&!login.includes('@')))ok(username,usernameHint);
+  const existing=action==='register'?null:await findLogin(c,username,login);
   if(action==='setup'){
    if(config)throw fail('Owner setup is already complete.',409);
    if(!localSetup(c)&&(!c.env.BOOTSTRAP_KEY||typeof b.setupKey!=='string'||b.setupKey.length>512||!equal(await hash(b.setupKey),await hash(c.env.BOOTSTRAP_KEY))))throw fail('A valid installation key is required.',403);
    ok(password(b.second)&&b.second!==b.password,'Choose a distinct second password of 12–128 characters.');
    const legacy=await query(c,"SELECT id FROM accounts WHERE role='admin' LIMIT 1").first();
-   if((legacy&&existing?.id!==legacy.id)||(existing&&(!await matches(b.password,existing)||existing.disabled)))throw fail('Use the existing owner credentials for this installation.',403);
+   if((!username&&!existing)||(legacy&&existing?.id!==legacy.id)||(existing&&(!await matches(b.password,existing)||existing.disabled)))throw fail('Use the existing owner credentials for this installation.',403);
    const id=existing?.id??crypto.randomUUID(), salt=random(), secondSalt=random();
    const batch=[];
-   if(!existing)batch.push(query(c,`INSERT INTO accounts(id,email,digest,salt,role) SELECT ?,?,?,?,'member' WHERE NOT EXISTS(SELECT 1 FROM installation)`,id,email,await digest(b.password,salt),salt));
+   if(!existing)batch.push(query(c,`INSERT INTO accounts(id,username,digest,salt,role) SELECT ?,?,?,?,'member' WHERE NOT EXISTS(SELECT 1 FROM installation)`,id,username,await digest(b.password,salt),salt));
    batch.push(query(c,'INSERT INTO installation(id,owner,second_digest,second_salt) SELECT 1,?,?,? WHERE NOT EXISTS(SELECT 1 FROM installation)',id,await digest(b.second,secondSalt),secondSalt));
    batch.push(query(c,"INSERT INTO account_events SELECT ?,?,?,?,? WHERE changes()=1",crypto.randomUUID(),id,id,'Owner setup',stamp()));
    const results=await c.env.DB.batch(batch);
@@ -96,14 +107,14 @@ export function installAuth(app,{query,json,ok,fail}){
    return issue(c,id);
   }
   if(action==='login'){
-   if(!await matches(b.password,existing)||existing.disabled)throw fail('Incorrect email or password.',401);
+   if(!await matches(b.password,existing)||existing.disabled)throw fail('Incorrect username or password.',401);
    return issue(c,existing.id);
   }
   if(action==='register'){
    if(!config?.registration)throw fail('New registrations are closed.',403);
    const id=crypto.randomUUID(),salt=random();
-   const result=await query(c,`INSERT OR IGNORE INTO accounts(id,email,digest,salt,role)
-     SELECT ?,?,?,?,'member' WHERE (SELECT registration FROM installation WHERE id=1)=1`,id,email,await digest(b.password,salt),salt).run();
+   const result=await query(c,`INSERT OR IGNORE INTO accounts(id,username,digest,salt,role)
+     SELECT ?,?,?,?,'member' WHERE (SELECT registration FROM installation WHERE id=1)=1`,id,username,await digest(b.password,salt),salt).run();
    if(!result.meta.changes)throw fail('Could not create account. Check registration or sign in.',409);
    return issue(c,id);
   }
@@ -119,8 +130,8 @@ export function installAuth(app,{query,json,ok,fail}){
  const requireAdmin=c=>{const a=c.get('account');if(a?.role!=='admin')throw fail('Administrator access required.',403);return a;};
  app.get('/api/work/admin',async c=>{
   const a=requireAdmin(c), config=await getInstall(c);
-  const accounts=(await query(c,'SELECT id,email,disabled FROM accounts ORDER BY email LIMIT 500').all()).results;
-  const events=(await query(c,`SELECT e.action,e.recorded,a.email actor,w.email workspace FROM account_events e
+  const accounts=(await query(c,'SELECT id,username,disabled FROM accounts ORDER BY username LIMIT 500').all()).results;
+  const events=(await query(c,`SELECT e.action,e.recorded,a.username actor,w.username workspace FROM account_events e
     JOIN accounts a ON a.id=e.actor LEFT JOIN accounts w ON w.id=e.workspace ORDER BY e.recorded DESC LIMIT 100`).all()).results;
   return c.json({accounts:accounts.map(x=>({...x,owner:x.id===a.actor})),events,registration:config.registration===1});
  });
@@ -131,7 +142,7 @@ export function installAuth(app,{query,json,ok,fail}){
    await c.env.DB.batch([query(c,'UPDATE installation SET registration=? WHERE id=1',Number(b.enabled)),event(c,a.actor,null,b.enabled?'Registration opened':'Registration paused')]);
    return c.json({ok:true});
   }
-  const target=await getAccount(c,emailAddress(b.email));
+  const target=await getAccount(c,usernameKey(b.username));
   if(!target)throw fail('Account not found.',404);
   if(action==='open'){
    if(target.disabled)throw fail('Enable this account before opening its workspace.',409);

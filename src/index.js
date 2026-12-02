@@ -92,7 +92,7 @@ app.post('/api/work/trades/:id/close',async c=>{
  if(b.effective)statements.push(query(c,'INSERT INTO audit SELECT ?,?,?,?,?,?,?,? WHERE changes()=1',crypto.randomUUID(),actor.id,id,actor.actor,'Backdated close',recorded,b.reason,JSON.stringify({effective,...JSON.parse(payload)})));
  const [r]=await c.env.DB.batch(statements);if(!r.meta.changes)throw fail('Trade is already closed.',409);return c.json({ok:true});
 });
-app.get('/api/work/audit',async c=>{if(c.get('account').role!=='admin')throw fail('Administrator access required.',403);return c.json({audit:(await query(c,'SELECT log.*,a.email AS actor_email FROM audit log LEFT JOIN accounts a ON a.id=log.actor WHERE log.account=? ORDER BY log.recorded DESC',uid(c)).all()).results});});
+app.get('/api/work/audit',async c=>{if(c.get('account').role!=='admin')throw fail('Administrator access required.',403);return c.json({audit:(await query(c,'SELECT log.*,a.username AS actor_username FROM audit log LEFT JOIN accounts a ON a.id=log.actor WHERE log.account=? ORDER BY log.recorded DESC',uid(c)).all()).results});});
 app.put('/api/work/settings',async c=>{
  const b=await json(c);ok(num(b.equity,1,1e9)&&num(b.risk,.01,100)&&num(b.allocation,.01,100)&&num(b.width,.01,10000)&&num(b.fee,0,1000),'Invalid workspace defaults.');
  const accent=b.accent??JSON.parse(c.get('account').settings).accent??'green';

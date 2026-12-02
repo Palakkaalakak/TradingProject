@@ -26,7 +26,7 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
  function admin(){
   if(state.user.role!=='admin')return heading('ADMINISTRATION','Access required','Sign in with administrative verification to access these controls.');
   const data=state.admin;
-  return `${heading('ADMINISTRATION','Account controls',`Operator: ${esc(state.user.actor)} · Selected workspace: ${esc(state.user.email)}`)}<section class="panel content-panel">${panel('Registrations','This does not prevent existing users from signing in.',btn(data.registration?'Pause registrations':'Open registrations','registration','outline'))}<div class="scroll"><table class="records"><thead><tr><th>Account</th><th>Status</th><th>Controls</th></tr></thead><tbody>${data.accounts.map(a=>`<tr><td>${esc(a.email)}</td><td>${a.owner?'Owner':a.disabled?'Disabled':'Enabled'}</td><td><div class="tool-row">${!a.disabled&&a.email!==state.user.email?button('Open workspace','admin-open',a.email):''}${!a.owner?button(a.disabled?'Enable':'Disable',a.disabled?'admin-enable':'admin-disable',a.email)+button('Reset password','admin-reset',a.email):''}</div></td></tr>`).join('')}</tbody></table></div></section><section class="panel content-panel">${panel('Account audit','Most recent account actions.')}<div class="scroll"><table class="records"><thead><tr><th>Recorded UTC</th><th>Action</th><th>Actor</th><th>Workspace</th></tr></thead><tbody>${data.events.map(e=>`<tr><td>${esc(e.recorded)}</td><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.workspace??'Installation')}</td></tr>`).join('')}</tbody></table></div></section>`;
+  return `${heading('ADMINISTRATION','Account controls',`Operator: ${esc(state.user.actor)} · Selected workspace: ${esc(state.user.username)}`)}<section class="panel content-panel">${panel('Registrations','This does not prevent existing users from signing in.',btn(data.registration?'Pause registrations':'Open registrations','registration','outline'))}<div class="scroll"><table class="records"><thead><tr><th>Account</th><th>Status</th><th>Controls</th></tr></thead><tbody>${data.accounts.map(a=>`<tr><td>${esc(a.username)}</td><td>${a.owner?'Owner':a.disabled?'Disabled':'Enabled'}</td><td><div class="tool-row">${!a.disabled&&a.username!==state.user.username?button('Open workspace','admin-open',a.username):''}${!a.owner?button(a.disabled?'Enable':'Disable',a.disabled?'admin-enable':'admin-disable',a.username)+button('Reset password','admin-reset',a.username):''}</div></td></tr>`).join('')}</tbody></table></div></section><section class="panel content-panel">${panel('Account audit','Most recent account actions.')}<div class="scroll"><table class="records"><thead><tr><th>Recorded UTC</th><th>Action</th><th>Actor</th><th>Workspace</th></tr></thead><tbody>${data.events.map(e=>`<tr><td>${esc(e.recorded)}</td><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.workspace??'Installation')}</td></tr>`).join('')}</tbody></table></div></section>`;
  }
  function evidenceChart(bars){
   const low=Math.min(...bars.map(b=>b.low)),high=Math.max(...bars.map(b=>b.high));
@@ -101,7 +101,7 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
  }
  async function adminAction(action,body){
   await api(`work/admin/${action}`,'POST',body);
-  if(action==='open'||(action==='disable'||action==='reset')&&body.email===state.user.email){location.reload();return;}
+  if(action==='open'||(action==='disable'||action==='reset')&&body.username===state.user.username){location.reload();return;}
   state.admin=await api('work/admin');render();toast('Account controls updated.');
  }
  const actions={
@@ -126,13 +126,13 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
    });
   },
   registration:()=>adminAction('registration',{enabled:!state.admin.registration}),
-  'admin-open':e=>adminAction('open',{email:e.dataset.id}),
-  'admin-enable':e=>adminAction('enable',{email:e.dataset.id}),
+  'admin-open':e=>adminAction('open',{username:e.dataset.id}),
+  'admin-enable':e=>adminAction('enable',{username:e.dataset.id}),
   'admin-disable':e=>{
-   const email=e.dataset.id,d=dialog('Disable account',`Revoke sessions and block sign-in for ${esc(email)}. This does not delete trades.`,submit('Disable account'),async()=>{await adminAction('disable',{email});d.close();});
+   const username=e.dataset.id,d=dialog('Disable account',`Revoke sessions and block sign-in for ${esc(username)}. This does not delete trades.`,submit('Disable account'),async()=>{await adminAction('disable',{username});d.close();});
   },
   'admin-reset':e=>{
-   const email=e.dataset.id,d=dialog('Reset password',`Set a new sign-in password for ${esc(email)} and revoke their sessions.`,`${field('password','New password','','password','required minlength="12" maxlength="128" autocomplete="new-password"')}${submit('Reset password')}`,async b=>{await adminAction('reset',{email,...b});d.close();});
+   const username=e.dataset.id,d=dialog('Reset password',`Set a new sign-in password for ${esc(username)} and revoke their sessions.`,`${field('password','New password','','password','required minlength="12" maxlength="128" autocomplete="new-password"')}${submit('Reset password')}`,async b=>{await adminAction('reset',{username,...b});d.close();});
   }
  };
  return {collections,admin,scanner,library,history,actions,runScan,loadSnapshots,portfolioOptions,portfolioName,guideButton};

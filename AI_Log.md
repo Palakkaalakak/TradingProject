@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-02 — Username-based accounts
+
+- **Author:** AI coding assistant.
+- **Changes:** Replaced email fields and display names with usernames across owner setup, registration, sign-in, elevated access and account controls. Migration 0003 assigns unique usernames to existing accounts, retaining old sign-in identifiers as optional aliases without rewriting workspace IDs, sessions or trade data. Fixed a timing-sensitive snapshot test by freezing its model clock.
+- **Verification:** All 22 automated tests, production build and `git diff --check` passed. Wrangler applied all migrations to local D1, and HTTP smoke tests verified setup, registration and case-insensitive sign-in. Chromium found the username fields on setup and sign-in with no console messages.
+- **Open:** No production database or hosted deployment was changed.
+
 ## 2026-12-02 — Owner controls, research history and setup review
 
 - **Author:** AI coding assistant.
