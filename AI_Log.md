@@ -1,0 +1,18 @@
+# Verdant change log (humans and AI)
+
+Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
+
+## 2026-12-02 — Charcoal and blue theme, Windows launchers, contributor workflow
+
+- **Author:** AI coding assistant.
+- **Why:** Match the VMI-inspired gray workspace with lighter use of blue; make local startup and updates accessible by double-click; establish durable engineering handoff docs.
+- **Changes:** Replaced green-tinted UI surfaces and chart literals with neutral and blue theme tokens in `public/`; kept gain/loss colors separate. Added `Start Trading.bat`, `Update Trading.bat`, and their Node startup runner in `tools/launch.mjs`. Added contributor rules and the initial Verdant learning handbook.
+- **Verification:** All 11 automated tests, production build, and `git diff --check` passed. The Linux launcher installed locked dependencies and applied the fresh D1 migration, served the root and health routes, refused an occupied port, reused dependencies and the schema on a repeat start, and released the port on SIGTERM. Chromium loaded the themed preview through the payoff chart with no console messages.
+- **Open:** Native Windows double-click, browser launch, window close, and updater smoke tests need an actual Windows host.
+
+## 2026-12-02 — Initial trading workspace
+
+- **Author:** AI coding assistant. Initial implementation `20683e7`; verification and refinements `89fb426`.
+- **Changes:** Built the Pages/D1 paper workspace, options builder and scenarios, sign-in, risk sizing, journal and analytics, backdated admin audit, and stock-plan historical reconciliation. Used the VMI handbook for market-data provenance, workspace scoping, and replay principles rather than copying investing features.
+- **Verification:** 11 automated tests passed; checked desktop and mobile Chromium workflows. Local simulated HTTP chain loads over 96 symbol–expiry pairs: 4.22 ms cold median, 4.01 ms warm median, and 8.61 ms slowest cold. Tradier was exercised with fixtures, not with a real token.
+- **Open:** Provider latency and coverage, always-on execution, option exercise/assignment and automated option exits are not verified or not implemented. PAM setup names are user defined.
