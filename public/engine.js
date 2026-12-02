@@ -1,0 +1,69 @@
+export const DAY = 86400000;
+export const presets = {
+ 'Iron Condor': ['P:-2:1','P:-1:-1','C:1:-1','C:2:1'],
+ 'Bull Call Spread': ['C:0:1','C:1:-1'], 'Bear Put Spread': ['P:0:1','P:-1:-1'],
+ 'Bull Put Spread': ['P:-1:-1','P:-2:1'], 'Bear Call Spread': ['C:1:-1','C:2:1'],
+ 'Iron Butterfly': ['P:-1:1','P:0:-1','C:0:-1','C:1:1'], 'Reverse Iron Condor': ['P:-2:-1','P:-1:1','C:1:1','C:2:-1'],
+ 'Call Butterfly': ['C:-1:1','C:0:-2','C:1:1'], 'Put Butterfly': ['P:-1:1','P:0:-2','P:1:1'],
+ 'Call Condor': ['C:-2:1','C:-1:-1','C:1:-1','C:2:1'], 'Put Condor': ['P:-2:1','P:-1:-1','P:1:-1','P:2:1'],
+ 'Long Straddle': ['P:0:1','C:0:1'], 'Short Straddle': ['P:0:-1','C:0:-1'],
+ 'Long Strangle': ['P:-1:1','C:1:1'], 'Short Strangle': ['P:-1:-1','C:1:-1'],
+ 'Call Calendar': ['C:0:-1','C:0:1:1'], 'Put Calendar': ['P:0:-1','P:0:1:1'],
+ 'Call Diagonal': ['C:1:-1','C:0:1:1'], 'Put Diagonal': ['P:-1:-1','P:0:1:1'],
+ 'Call Ratio Spread': ['C:0:1','C:1:-2'], 'Put Ratio Spread': ['P:0:1','P:-1:-2'],
+ 'Call Backspread': ['C:0:-1','C:1:2'], 'Put Backspread': ['P:0:-1','P:-1:2'],
+ 'Long Call': ['C:0:1'], 'Long Put': ['P:0:1'], 'Short Call': ['C:0:-1'], 'Short Put': ['P:0:-1'],
+ 'Cash-Secured Put': ['P:-1:-1'], 'Covered Call': ['S:0:1','C:1:-1'],
+ 'Protective Put': ['S:0:1','P:-1:1'], Collar: ['S:0:1','P:-1:1','C:1:-1'],
+ 'Synthetic Long': ['C:0:1','P:0:-1'], 'Synthetic Short': ['C:0:-1','P:0:1'], 'Custom Legs': []
+};
+export const money = n => n == null ? '—' : !Number.isFinite(n) ? 'Unbounded' : new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2}).format(n);
+export const mid = o => o.bid > 0 && o.ask >= o.bid ? (o.bid+o.ask)/2 : o.last > 0 ? o.last : null;
+export const intrinsic = (right,s,k) => right==='S'?s:Math.max(0,right==='C'?s-k:k-s);
+function cdf(x){const t=1/(1+.2316419*Math.abs(x)); const y=1-Math.exp(-x*x/2)/Math.sqrt(2*Math.PI)*t*(.31938153+t*(-.356563782+t*(1.781477937+t*(-1.821255978+t*1.330274429)))); return x<0?1-y:y;}
+export function model(right,s,k,t,iv){if(right==='S'||t<=0||s===0)return intrinsic(right,s,k); const v=Math.max(.005,iv)*Math.sqrt(t/365), disc=k*Math.exp(-.04*t/365), d1=Math.log(s/disc)/v+v/2,d2=d1-v; return Math.max(0,right==='C'?s*cdf(d1)-disc*cdf(d2):disc*cdf(-d2)-s*cdf(-d1));}
+export function dte(expiry, now=Date.now()){return Math.max(0,(Date.parse(expiry+'T21:00:00Z')-now)/DAY);}
+export function pnl(legs, price, days=null, shift=0, now=Date.now()){
+ return legs.reduce((sum,l)=>sum+l.qty*l.multiplier*((days===null?intrinsic(l.right,price,l.strike):model(l.right,price,l.strike,dte(l.expiry,now)-days,Math.max(.005,(l.iv??.25)+shift)))-l.premium),0);
+}
+export function profile(legs){
+ if(!legs.length||legs.some(x=>x.premium===null)) return {profit:null,loss:null,breaks:[],cost:null};
+ const cost=legs.reduce((a,l)=>a+l.qty*l.multiplier*l.premium,0);
+ if(new Set(legs.filter(l=>l.right!=='S').map(l=>l.expiry)).size>1)return {profit:null,loss:null,breaks:[],cost};
+ const xs=[0,...new Set(legs.filter(l=>l.right!=='S').map(l=>l.strike).sort((a,b)=>a-b))];
+ const ys=xs.map(x=>pnl(legs,x)), breaks=[];
+ const slope=legs.filter(l=>l.right!=='P').reduce((v,l)=>v+l.qty*l.multiplier,0);
+ xs.forEach((x,i)=>{if(ys[i]===0)breaks.push(x);if(i&&ys[i]*ys[i-1]<0)breaks.push(xs[i-1]-ys[i-1]*(x-xs[i-1])/(ys[i]-ys[i-1]));});
+ if(slope && ys.at(-1)*slope<0)breaks.push(xs.at(-1)-ys.at(-1)/slope);
+ return {profit:slope>0?Infinity:Math.max(0,...ys),loss:slope<0?Infinity:Math.max(0,-Math.min(...ys)),breaks,cost};
+}
+export function createSpread(name,chains,spot,target=spot,width=5){
+ const recipe=presets[name]; if(!recipe||!chains[0])return [];
+ const used=new Set();
+ return recipe.map(code=>{
+  const [right,n,q,i]=code.split(':'); const offset=+n,qty=+q;
+  if(right==='S') return {right,strike:0,expiry:'',premium:spot,qty,multiplier:100};
+  const chain=chains[+(i||0)]; if(!chain)throw Error('This spread requires a later expiration.');
+  const rows=chain.rows.filter(o=>o.right===right&&o.multiplier===100&&mid(o)!==null).sort((a,b)=>a.strike-b.strike);
+  const center=[...rows].sort((a,b)=>Math.abs(a.strike-target)-Math.abs(b.strike-target))[0]?.strike;
+  const pick=rows.filter(o=>(!offset||Math.sign(o.strike-center)===Math.sign(offset))&&!used.has(o.id)).sort((a,b)=>Math.abs(a.strike-(center+offset*width))-Math.abs(b.strike-(center+offset*width)))[0];
+  if(!pick)throw Error('Not enough compatible priced strikes. Try another expiration or build manually.');
+  used.add(pick.id); return {...pick,qty,premium:mid(pick)};
+ });
+}
+export function sizeTrade({equity,risk,unitRisk,fee=0,cap=equity,reserve=0}){
+ if(!(unitRisk>0&&Number.isFinite(unitRisk)))return 0;
+ return Math.max(0,Math.floor(Math.min(equity*risk/100/(unitRisk+fee),reserve>0?cap/(reserve+fee):Infinity)));
+}
+export function backfill(plan,bars){
+ let entry=null;
+ for(const b of [...bars].sort((a,b)=>a.date.localeCompare(b.date))){
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(b.date)||b.date<plan.from||![b.open,b.high,b.low,b.close].every(n=>Number.isFinite(n)&&n>0)||b.low>Math.min(b.open,b.close)||b.high<Math.max(b.open,b.close))continue;
+  const long=plan.side==='long';
+  if(entry){const stop=long?b.low<=plan.stop:b.high>=plan.stop, target=long?b.high>=plan.target:b.low<=plan.target;
+   if(stop||target){const barrier=stop?plan.stop:plan.target;const gap=stop?(long?b.open<=barrier:b.open>=barrier):(long?b.open>=barrier:b.open<=barrier);
+    return {entry,exit:{date:b.date,price:gap?b.open:barrier,reason:stop?'Stop':'Target'},ambiguous:stop&&target};}
+  }else if(long?b.low<=plan.entry:b.high>=plan.entry){entry={date:b.date,price:long?Math.min(b.open,plan.entry):Math.max(b.open,plan.entry)};}
+ }
+ return {entry,exit:null,ambiguous:false};
+}
