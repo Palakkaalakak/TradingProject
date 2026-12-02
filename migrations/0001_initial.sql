@@ -1,0 +1,11 @@
+CREATE TABLE accounts (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, digest TEXT NOT NULL, salt TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('member','admin')), settings TEXT NOT NULL DEFAULT '{}');
+CREATE TABLE sessions (hash TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), expires INTEGER NOT NULL);
+CREATE INDEX sessions_expiry ON sessions(expires);
+CREATE TABLE auth_budget (key TEXT PRIMARY KEY, window INTEGER NOT NULL, attempts INTEGER NOT NULL);
+CREATE TABLE trades (id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), effective TEXT NOT NULL, recorded TEXT NOT NULL, payload TEXT NOT NULL, UNIQUE(account,id));
+CREATE INDEX trades_timeline ON trades(account,effective,id);
+CREATE TABLE exits (trade TEXT PRIMARY KEY REFERENCES trades(id), effective TEXT NOT NULL, recorded TEXT NOT NULL, payload TEXT NOT NULL);
+CREATE TABLE audit (id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), trade TEXT NOT NULL REFERENCES trades(id), actor TEXT NOT NULL, action TEXT NOT NULL, recorded TEXT NOT NULL, reason TEXT NOT NULL, snapshot TEXT NOT NULL);
+CREATE INDEX audit_timeline ON audit(account,recorded DESC);
+CREATE TABLE plans (id TEXT PRIMARY KEY, account TEXT NOT NULL REFERENCES accounts(id), created TEXT NOT NULL, payload TEXT NOT NULL, trade TEXT UNIQUE REFERENCES trades(id));
+CREATE INDEX plans_account ON plans(account,created DESC);

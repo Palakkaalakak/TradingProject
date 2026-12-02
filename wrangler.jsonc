@@ -1,0 +1,7 @@
+{
+  "name": "verdant-trade",
+  "compatibility_date": "2026-10-01",
+  "pages_build_output_dir": "./dist",
+  // Local simulation binding. Replace the ID with a provisioned D1 ID for BYOK.
+  "d1_databases": [{"binding":"DB","database_name":"trading-local","database_id":"00000000-0000-0000-0000-000000000001"}]
+}
