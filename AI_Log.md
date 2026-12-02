@@ -2,6 +2,12 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-02 — Preserve the original reference uploads
+
+- **Author:** AI coding assistant.
+- **Changes:** Added the original Stock Trading, PAM, Options, and VMI handbook uploads under `references/course/` for future contributors. Linked them from Verdant's handbook without replacing it.
+- **Verification:** Compared the staged Git blobs byte-for-byte against the uploads, ran the existing automated suite and production build, and checked that the reference files are absent from built site assets. Source whitespace was preserved intentionally.
+
 ## 2026-12-02 — Green workspace accents
 
 - **Author:** AI coding assistant.

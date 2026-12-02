@@ -2,6 +2,10 @@
 
 This is the reusable engineering handbook, not the change timeline. See [AGENTS.md](AGENTS.md) for mandatory contribution rules and [AI_Log.md](AI_Log.md) for dated evidence. The [VMI engineering handbook](https://github.com/Palakkaalakak/VMIProject/blob/main/Learning_doc.md) is a reference; its Python launcher, investing logic, and provider assumptions are not Verdant contracts.
 
+## Original reference files
+
+The original uploads are tracked verbatim in [`references/course/`](references/course/): [Stock Trading](references/course/STOCK_TRADING_MASTER_DOCUMENT.md), [PAM](references/course/PAM_MASTER_DOCUMENT.md), [Options](references/course/OPTIONS_MASTER_DOCUMENT.md), and the [uploaded VMI engineering handbook](references/course/Learning_doc.md). The uploaded handbook is not this Verdant document. Keep these files outside `public/` so Vite does not package them as site assets. Cite the source when adapting a rule and distinguish a scanner approximation from the full course checklist.
+
 ## Local startup and updates
 
 - On Windows, install **Node.js 22.12 or newer**, with npm on PATH, and **Git for Windows**. Clone `Palakkaalakak/TradingProject` with remote `origin` and check out `main`. Double-click **Start Trading.bat** in the checkout. First launch needs internet access for dependency installation. It fingerprints the lockfile and Node runtime, installs locked dependencies if needed, builds, applies pending **local** D1 migrations, and starts the loopback site at `http://127.0.0.1:3000`. It opens the default browser only after the paper-mode API responds. Close the launcher window or press Ctrl+C to stop it. If startup reports a port conflict, check the listener instead of killing an unrelated app.
