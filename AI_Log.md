@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-02 — Trade-entry snapshots and outcome comparisons
+
+- **Author:** AI coding assistant.
+- **Changes:** Saved versioned entry context with paper trades: New York timing, available company and benchmark observations, optional manually entered characteristics, and a pre-entry bar for historical replays when available. Journal Details and export expose the snapshot, and Analytics compares the share of winners and losers for each group. Existing trade records were not rewritten.
+- **Verification:** 14 automated tests, production build and `git diff --check` passed. Chromium at 375 px verified logging and closing two simulated trades, journal details, JSON export, and winner/loser shares by sector without page overflow or browser errors.
+- **Open:** No real Tradier token or production deployment was used; provider coverage was tested with fixtures only.
+
 ## 2026-12-02 — Mandatory workspace sign-in and saved accents
 
 - **Author:** AI coding assistant.

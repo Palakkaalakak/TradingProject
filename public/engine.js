@@ -1,5 +1,16 @@
 export const accents=Object.freeze({green:'Green',blue:'Blue',violet:'Violet',amber:'Amber'});
 export const DAY = 86400000;
+export const entryDimensions={sector:'Company sector (entered)',industry:'Company industry (entered)',companyType:'Security type',exchange:'Exchange',catalyst:'Catalyst (entered)',conditions:'Conditions (entered)',weekdayNY:'Entry weekday (New York)',timeNY:'Entry time band (New York)',symbolMove:'Stock / underlying move',benchmarkMove:'SPY benchmark move',marketQuality:'Entry snapshot data status'};
+const moveBucket=v=>!Number.isFinite(v)?null:v<=-1?'Down ≥1%':v<-.25?'Down 0.25–1%':v<=.25?'Within ±0.25%':v<1?'Up 0.25–1%':'Up ≥1%';
+export function entryGroups(snapshot,key){
+ const {labels,company,market,timeNY,weekdayNY}=snapshot??{};
+ const move=q=>{
+  const bucket=moveBucket(q?.changePct);
+  return bucket&&['delayed','simulated'].includes(q.status)?`${bucket} · ${q.status==='simulated'?'Simulated reference':'Tradier delayed'}`:null;
+ };
+ const single={sector:labels?.sector?.toLowerCase(),industry:labels?.industry?.toLowerCase(),companyType:company?.type,exchange:company?.exchange,catalyst:labels?.catalyst?.toLowerCase(),weekdayNY,timeNY:timeNY&&(timeNY<'09:30'?'Before 9:30':timeNY<'12:00'?'9:30–noon':timeNY<'16:00'?'Noon–4 PM':'4 PM or later'),symbolMove:move(market?.security),benchmarkMove:move(market?.benchmarks?.find(q=>q.symbol==='SPY')),marketQuality:market?.status};
+ return key==='conditions'?(labels?.conditions?.length?labels.conditions:['Not captured']):[single[key]||'Not captured'];
+}
 export const presets = {
  'Iron Condor': ['P:-2:1','P:-1:-1','C:1:-1','C:2:1'],
  'Bull Call Spread': ['C:0:1','C:1:-1'], 'Bear Put Spread': ['P:0:1','P:-1:-1'],
