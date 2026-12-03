@@ -11,9 +11,10 @@ const host = '127.0.0.1';
 const port = 3000;
 const url = `http://${host}:${port}`;
 const args = process.argv.slice(2);
-const ownerServer = args.includes('--owner-server');
 const resetAccess = args.includes('--reset-access');
 const suppliedURL = args.find(arg => arg.startsWith('--workspace-url='))?.slice('--workspace-url='.length);
+const shared = suppliedURL ?? process.env.VERDANT_WORKSPACE_URL;
+const ownerServer = args.includes('--owner-server') || !shared;
 const windows = process.platform === 'win32';
 const env = { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' };
 const stamp = join(root, 'node_modules', '.verdant-lock');
@@ -111,7 +112,7 @@ try {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 12)) throw new Error('Node.js 22.12+ and npm are required. Install a current Node.js LTS release.');
   if (args.some(arg => !['--owner-server', '--reset-access', '--no-browser'].includes(arg) && !arg.startsWith('--workspace-url='))) throw new Error('Unknown launcher option.');
-  if (resetAccess && !ownerServer) throw new Error('--reset-access requires --owner-server on the PC that holds the workspace database.');
+  if (resetAccess && !args.includes('--owner-server')) throw new Error('--reset-access requires --owner-server on the PC that holds the workspace database.');
   if (ownerServer && suppliedURL !== undefined) throw new Error('Choose either the local owner server or a shared workspace URL.');
   if (ownerServer) {
     await requireFreePort();
@@ -125,8 +126,6 @@ try {
     }
     await serve();
   } else {
-    const shared = suppliedURL ?? env.VERDANT_WORKSPACE_URL;
-    if (!shared) throw new Error('Set VERDANT_WORKSPACE_URL to your shared HTTPS workspace, or use --workspace-url=https://your-site. Use --owner-server only on the PC running a local workspace.');
     let target;
     try { target = new URL(shared); } catch { throw new Error('Enter a valid shared HTTPS workspace URL.'); }
     if (target.protocol !== 'https:' || target.username || target.password) throw new Error('Enter a shared HTTPS workspace URL without embedded credentials.');

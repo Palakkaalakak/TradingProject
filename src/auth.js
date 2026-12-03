@@ -1,3 +1,5 @@
+import {localWorkspace} from './github-sync.js';
+
 const encoder=new TextEncoder();
 const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
 const random=()=>hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -29,15 +31,20 @@ export function installAuth(app,{query,json,ok,fail}){
   return login.includes('@')?query(c,'SELECT * FROM accounts WHERE legacy_login=?',login).first():null;
  }
  const sessionToken=c=>/^Bearer ([a-f0-9]{64})$/.exec(c.req.header('authorization')??'')?.[1];
- const localSetup=c=>String(c.env.VERDANT_LOCAL_SETUP)==='1'&&['127.0.0.1','localhost','[::1]'].includes(new URL(c.req.url).hostname);
  const event=(c,actor,workspace,action)=>query(c,'INSERT INTO account_events VALUES (?,?,?,?,?)',crypto.randomUUID(),actor,workspace,action,stamp());
- async function issue(c,actor,workspace=null){
+ async function issue(c,actor,workspace=null,verified=null){
   const token=random(), ttl=workspace?7_200_000:43_200_000, prior=sessionToken(c);
   const batch=[query(c,'DELETE FROM sessions WHERE expires<=?',Date.now())];
   if(prior)batch.push(query(c,'DELETE FROM sessions WHERE hash=?',await hash(prior)));
-  batch.push(query(c,'INSERT INTO sessions(hash,account,expires,workspace) VALUES (?,?,?,?)',await hash(token),actor,Date.now()+ttl,workspace));
+  const session=[await hash(token),actor,Date.now()+ttl,workspace];
+  const insert=verified?query(c,`INSERT INTO sessions(hash,account,expires,workspace) SELECT ?,?,?,?
+   WHERE EXISTS(SELECT 1 FROM accounts WHERE id=? AND digest=? AND salt=? AND disabled=0)
+   AND NOT EXISTS(SELECT 1 FROM installation WHERE id=1 AND setup_pending=1)`,...session,actor,verified.digest,verified.salt)
+   :query(c,'INSERT INTO sessions(hash,account,expires,workspace) VALUES (?,?,?,?)',...session);
+  const inserted=batch.push(insert)-1;
   if(workspace)batch.push(event(c,actor,workspace,'Admin workspace opened'));
-  await c.env.DB.batch(batch);
+  const results=await c.env.DB.batch(batch);
+  if(!results[inserted].meta.changes)throw fail('Incorrect username or password.',401);
   return c.json({ok:true,token});
  }
  app.use('/api/*',async(c,next)=>{
@@ -62,8 +69,8 @@ export function installAuth(app,{query,json,ok,fail}){
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
   return c.json({user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
-   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config||config.setup_pending===1,setupAllowed:localSetup(c)||Boolean(c.env.BOOTSTRAP_KEY),
-   setupKey:!localSetup(c),registration:config?.setup_pending===0&&config.registration===1});
+   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config||config.setup_pending===1,setupAllowed:localWorkspace(c)||Boolean(c.env.BOOTSTRAP_KEY),
+   localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),setupKey:!localWorkspace(c),registration:config?.setup_pending===0&&config.registration===1});
  });
  app.post('/api/auth/:action',async c=>{
   const action=c.req.param('action');
@@ -81,7 +88,7 @@ export function installAuth(app,{query,json,ok,fail}){
   const existing=action==='register'?null:await findLogin(c,username,login);
   if(action==='setup'){
    if(config&&!config.setup_pending)throw fail('Owner setup is already complete.',409);
-   if(!localSetup(c)&&(!c.env.BOOTSTRAP_KEY||typeof b.setupKey!=='string'||b.setupKey.length>512||!equal(await hash(b.setupKey),await hash(c.env.BOOTSTRAP_KEY))))throw fail('A valid installation key is required.',403);
+   if(!localWorkspace(c)&&(!c.env.BOOTSTRAP_KEY||typeof b.setupKey!=='string'||b.setupKey.length>512||!equal(await hash(b.setupKey),await hash(c.env.BOOTSTRAP_KEY))))throw fail('A valid installation key is required.',403);
    const legacy=config??await query(c,"SELECT id owner FROM accounts WHERE role='admin' ORDER BY rowid LIMIT 1").first();
    if(legacy?existing?.id!==legacy.owner:!username||existing)throw fail(legacy?'Use the existing owner username.':'Choose an unused owner username.',403);
    const id=legacy?.owner??crypto.randomUUID(),salt=random(),stored=await digest(b.password,salt);
@@ -101,7 +108,7 @@ export function installAuth(app,{query,json,ok,fail}){
   }
   if(action==='login'){
    if(config?.setup_pending||!await matches(b.password,existing)||existing.disabled)throw fail('Incorrect username or password.',401);
-   return issue(c,existing.id);
+   return issue(c,existing.id,null,existing);
   }
   if(action==='register'){
    if(!config?.registration||config.setup_pending)throw fail('New registrations are closed.',403);

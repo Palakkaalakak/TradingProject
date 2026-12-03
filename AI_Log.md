@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-03 — Localhost GitHub workspace backup and restore
+
+- **Author:** AI coding assistant.
+- **Changes:** Replaced terminal token setup with a localhost-only GitHub backup form. The updater starts the localhost app after updating, and the app commits encrypted workspace data to a private GitHub repository. Restore transfers account credentials and trading records, never active sessions or machine secrets. Local revision checks and GitHub file SHAs protect against overwriting divergent changes.
+- **Verification:** All 27 tests, production build, and `git diff --check` passed. Two SQLite databases verified member/admin sign-in after restore, conflicts, and rejected public repos. Wrangler applied all migrations, and the built worker round-tripped an encrypted file in workerd/D1 with mocked GitHub. Chromium loaded the sandbox sign-in gate without console messages; loopback HTTP returned the restore affordance.
+- **Open:** No real private GitHub repository, PAT, Windows launcher, or user database was used. Save and restore are manual; there is no automatic merge or live cross-PC sync.
+
 ## 2026-12-03 — Optional GitHub token setup
 
 - **Author:** AI coding assistant.

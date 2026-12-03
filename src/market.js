@@ -24,7 +24,7 @@ export function simulated(symbol,expiry,now=Date.now()){
  return {symbol,spot,change,dates,expiry,rows,source:'Simulated',asOf:new Date(now).toISOString()};
 }
 export function tradierChain(raw,expiry){return arr(raw.options?.option).map(o=>({id:o.symbol,expiry,strike:numeric(o.strike),right:{call:'C',put:'P'}[o.option_type],bid:numeric(o.bid),ask:numeric(o.ask),last:numeric(o.last),iv:numeric(o.greeks?.mid_iv),delta:numeric(o.greeks?.delta),theta:numeric(o.greeks?.theta),gamma:numeric(o.greeks?.gamma),vega:numeric(o.greeks?.vega),rho:numeric(o.greeks?.rho),bidSize:numeric(o.bidsize),askSize:numeric(o.asksize),bidTime:numeric(o.bid_date),askTime:numeric(o.ask_date),greeksTime:typeof o.greeks?.updated_at==='string'?o.greeks.updated_at:null,volume:numeric(o.volume),oi:numeric(o.open_interest),multiplier:numeric(o.contract_size),quoteTime:numeric(o.trade_date),source:'Tradier sandbox'})).filter(o=>o.id&&o.strike>0&&o.right&&o.multiplier===100);}
-export function marketClient({fetcher=(...args)=>fetch(...args),now=Date.now}={}){
+export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now()}={}){
  const cache=new Map(), pending=new Map(); let active=0;
  const remember=(key,task,ttl)=>{const prior=cache.get(key); if(prior&&now()-prior.time<ttl)return Promise.resolve({...prior.value,cache:'hit'});
   if(pending.has(key))return pending.get(key);

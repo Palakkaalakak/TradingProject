@@ -1,6 +1,7 @@
 import {Hono} from 'hono';
 import {installResearch} from './research.js';
 import {installAuth} from './auth.js';
+import {installGithubSync} from './github-sync.js';
 import {marketClient,watch} from './market.js';
 import {accents,backfill,presets,sizeTrade,DAY} from '../public/engine.js';
 const app=new Hono(), market=marketClient();
@@ -44,6 +45,7 @@ function replaySnapshot(effective,recorded,bars,source){
 const json=async c=>{ ok(c.req.header('content-type')?.split(';')[0]==='application/json','Expected JSON.'); const body=await c.req.text(); ok(body.length<=400000,'Request too large.'); try{return JSON.parse(body)??{};}catch{throw fail('Invalid JSON.');}};
 app.onError((e,c)=>{if(!e.status)console.error(e);return c.json({error:e.status?e.message:'Unexpected server error.'},e.status||500);});
 installAuth(app,{query,json,ok,fail});
+installGithubSync(app,{query,json,fail});
 const {portfolio,archive}=installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market});
 app.get('/api/market',c=>c.json({watch}));
 app.get('/api/chain',async c=>{
