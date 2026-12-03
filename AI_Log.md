@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-03 — One-time workspace wipe and separate double-Enter admin access
+
+- **Author:** AI coding assistant.
+- **Changes:** Migration 0006 wipes prior local accounts, credentials, trades, and sync metadata once. Setup creates a normal account plus two independent admin passwords. Normal sign-in never elevates; double Enter starts a single-use challenge for the typed username, and the second password grants an audited admin session in that enabled workspace. GitHub backup v2 carries the new credential configuration and cannot restore pre-reset v1 accounts.
+- **Verification:** All 28 tests, production build and `git diff --check` passed. Wrangler applied the migration, HTTP checks verified the normal and elevated paths, and a repeat migration run kept new accounts. The explicit factory reset then removed the test accounts. Chromium loaded the sign-in gate without console messages.
+- **Open:** No live GitHub backup, hosted database, or Windows installation was touched. Browser smoke did not exercise physical keypresses.
+
 ## 2026-12-03 — Localhost GitHub workspace backup and restore
 
 - **Author:** AI coding assistant.

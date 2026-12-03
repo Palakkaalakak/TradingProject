@@ -32,17 +32,20 @@ export function installAuth(app,{query,json,ok,fail}){
  }
  const sessionToken=c=>/^Bearer ([a-f0-9]{64})$/.exec(c.req.header('authorization')??'')?.[1];
  const event=(c,actor,workspace,action)=>query(c,'INSERT INTO account_events VALUES (?,?,?,?,?)',crypto.randomUUID(),actor,workspace,action,stamp());
- async function issue(c,actor,workspace=null,verified=null){
+ async function issue(c,actor,workspace=null,verified=null,adminConfig=null){
   const token=random(), ttl=workspace?7_200_000:43_200_000, prior=sessionToken(c);
   const batch=[query(c,'DELETE FROM sessions WHERE expires<=?',Date.now())];
   if(prior)batch.push(query(c,'DELETE FROM sessions WHERE hash=?',await hash(prior)));
   const session=[await hash(token),actor,Date.now()+ttl,workspace];
   const insert=verified?query(c,`INSERT INTO sessions(hash,account,expires,workspace) SELECT ?,?,?,?
    WHERE EXISTS(SELECT 1 FROM accounts WHERE id=? AND digest=? AND salt=? AND disabled=0)
-   AND NOT EXISTS(SELECT 1 FROM installation WHERE id=1 AND setup_pending=1)`,...session,actor,verified.digest,verified.salt)
+   AND EXISTS(SELECT 1 FROM installation WHERE id=1)`,...session,actor,verified.digest,verified.salt)
+   :workspace?query(c,`INSERT INTO sessions(hash,account,expires,workspace) SELECT ?,?,?,?
+    WHERE EXISTS(SELECT 1 FROM installation WHERE owner=? AND second_digest=?)
+    AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND disabled=0)`,...session,actor,adminConfig?.second_digest??(await getInstall(c))?.second_digest,workspace)
    :query(c,'INSERT INTO sessions(hash,account,expires,workspace) VALUES (?,?,?,?)',...session);
   const inserted=batch.push(insert)-1;
-  if(workspace)batch.push(event(c,actor,workspace,'Admin workspace opened'));
+  if(workspace)batch.push(query(c,"INSERT INTO admin_signins SELECT ?,?,?,? WHERE changes()=1",crypto.randomUUID(),actor,workspace,stamp()));
   const results=await c.env.DB.batch(batch);
   if(!results[inserted].meta.changes)throw fail('Incorrect username or password.',401);
   return c.json({ok:true,token});
@@ -55,12 +58,12 @@ export function installAuth(app,{query,json,ok,fail}){
   }
   const token=sessionToken(c);
   if(token){
-   const row=await query(c,`SELECT w.id,w.username,w.settings,s.account actor,i.owner IS NOT NULL is_owner,a.username actor_username
+   const row=await query(c,`SELECT w.id,w.username,w.settings,s.account actor,s.workspace IS NOT NULL is_admin,a.username actor_username
     FROM sessions s JOIN accounts a ON a.id=s.account JOIN accounts w ON w.id=COALESCE(s.workspace,s.account)
-    LEFT JOIN installation i ON i.id=1 AND i.owner=a.id AND i.setup_pending=0
+    LEFT JOIN installation i ON i.id=1 AND i.owner=a.id
     WHERE s.hash=? AND s.expires>? AND a.disabled=0 AND w.disabled=0
     AND (s.workspace IS NULL OR i.owner IS NOT NULL)`,await hash(token),Date.now()).first();
-   if(row)c.set('account',{...row,role:row.is_owner?'admin':'member'});
+   if(row)c.set('account',{...row,role:row.is_admin?'admin':'member'});
   }
   await next();
  });
@@ -69,8 +72,8 @@ export function installAuth(app,{query,json,ok,fail}){
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
   return c.json({user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
-   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config||config.setup_pending===1,setupAllowed:localWorkspace(c)||Boolean(c.env.BOOTSTRAP_KEY),
-   localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),setupKey:!localWorkspace(c),registration:config?.setup_pending===0&&config.registration===1});
+   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:localWorkspace(c)||Boolean(c.env.BOOTSTRAP_KEY),
+   localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),setupKey:!localWorkspace(c),registration:config?.registration===1});
  });
  app.post('/api/auth/:action',async c=>{
   const action=c.req.param('action');
@@ -82,39 +85,49 @@ export function installAuth(app,{query,json,ok,fail}){
   const key=await hash(c.req.header('cf-connecting-ip')??'local'), window=Math.floor(Date.now()/900000);
   const limit=await query(c,`INSERT INTO auth_budget VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END, window=excluded.window RETURNING attempts`,key,window).first();
   if(limit.attempts>25)throw fail('Too many attempts. Try again in 15 minutes.',429);
+  if(action==='verify'){
+   ok(typeof b.challenge==='string'&&/^[a-f0-9]{64}$/.test(b.challenge),'Invalid administrative challenge.');
+   const record=await query(c,'DELETE FROM admin_challenges WHERE hash=? AND expires>? RETURNING login',await hash(b.challenge),Date.now()).first();
+   const valid=password(b.second)&&await matches(b.second,config&&{digest:config.second_digest,salt:config.second_salt});
+   if(!record||!valid)throw fail('Administrative verification failed. Start again.',401);
+   const target=await findLogin(c,usernameKey(record.login),record.login);
+   if(!target||target.disabled)throw fail('Choose an existing, enabled username.',401);
+   return issue(c,config.owner,target.id,null,config);
+  }
   const login=loginKey(b.username), username=usernameKey(b.username);
   ok(login&&password(b.password),'Enter a username and a password of 12–128 characters.');
-  if(action==='register'||(action==='setup'&&!login.includes('@')))ok(username,usernameHint);
-  const existing=action==='register'?null:await findLogin(c,username,login);
-  if(action==='setup'){
-   if(config&&!config.setup_pending)throw fail('Owner setup is already complete.',409);
-   if(!localWorkspace(c)&&(!c.env.BOOTSTRAP_KEY||typeof b.setupKey!=='string'||b.setupKey.length>512||!equal(await hash(b.setupKey),await hash(c.env.BOOTSTRAP_KEY))))throw fail('A valid installation key is required.',403);
-   const legacy=config??await query(c,"SELECT id owner FROM accounts WHERE role='admin' ORDER BY rowid LIMIT 1").first();
-   if(legacy?existing?.id!==legacy.owner:!username||existing)throw fail(legacy?'Use the existing owner username.':'Choose an unused owner username.',403);
-   const id=legacy?.owner??crypto.randomUUID(),salt=random(),stored=await digest(b.password,salt);
-   const batch=[];
-   if(config){
-    batch.push(query(c,'UPDATE accounts SET digest=?,salt=?,disabled=0 WHERE id=? AND EXISTS(SELECT 1 FROM installation WHERE id=1 AND owner=? AND setup_pending=1)',stored,salt,id,id));
-    batch.push(query(c,'UPDATE installation SET setup_pending=0 WHERE id=1 AND owner=? AND setup_pending=1',id));
-   }else{
-    if(legacy)batch.push(query(c,'UPDATE accounts SET digest=?,salt=?,disabled=0 WHERE id=? AND NOT EXISTS(SELECT 1 FROM installation)',stored,salt,id));
-    else batch.push(query(c,`INSERT INTO accounts(id,username,digest,salt,role) SELECT ?,?,?,?,'member' WHERE NOT EXISTS(SELECT 1 FROM installation)`,id,username,stored,salt));
-    batch.push(query(c,'INSERT INTO installation(id,owner) SELECT 1,? WHERE NOT EXISTS(SELECT 1 FROM installation)',id));
-   }
-   batch.push(query(c,"INSERT INTO account_events SELECT ?,?,?,?,? WHERE changes()=1",crypto.randomUUID(),id,id,'Owner password set',stamp()));
-   const results=await c.env.DB.batch(batch);
-   if(!results.at(-2).meta.changes)throw fail('Owner setup is already complete.',409);
-   return issue(c,id);
+  if(action==='register'||action==='setup')ok(username,usernameHint);
+  if(action==='challenge'){
+   if(!await matches(b.password,config&&{digest:config.first_digest,salt:config.first_salt}))throw fail('Incorrect username or password.',401);
+   const challenge=random();
+   const [,created]=await c.env.DB.batch([query(c,'DELETE FROM admin_challenges WHERE expires<=?',Date.now()),query(c,`INSERT INTO admin_challenges SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM installation WHERE owner=? AND first_digest=?)`,await hash(challenge),login,Date.now()+120_000,config.owner,config.first_digest)]);
+   if(!created.meta.changes)throw fail('Incorrect username or password.',401);
+   return c.json({challenge});
   }
+  if(action==='setup'){
+   if(config)throw fail('Admin setup is already complete.',409);
+   if(!localWorkspace(c)&&(!c.env.BOOTSTRAP_KEY||typeof b.setupKey!=='string'||b.setupKey.length>512||!equal(await hash(b.setupKey),await hash(c.env.BOOTSTRAP_KEY))))throw fail('A valid installation key is required.',403);
+   ok(password(b.first)&&password(b.second)&&new Set([b.password,b.first,b.second]).size===3,'Choose distinct account, first admin, and second admin passwords of 12–128 characters.');
+   const id=crypto.randomUUID(),salt=random(),firstSalt=random(),secondSalt=random();
+   const [stored,first,second]=await Promise.all([digest(b.password,salt),digest(b.first,firstSalt),digest(b.second,secondSalt)]);
+   const results=await c.env.DB.batch([
+    query(c,`INSERT INTO accounts(id,username,digest,salt,role) SELECT ?,?,?,?,'member' WHERE NOT EXISTS(SELECT 1 FROM installation)`,id,username,stored,salt),
+    query(c,'INSERT INTO installation(id,owner,first_digest,first_salt,second_digest,second_salt) SELECT 1,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM installation)',id,first,firstSalt,second,secondSalt),
+    query(c,"INSERT INTO account_events SELECT ?,?,?,?,? WHERE changes()=1",crypto.randomUUID(),id,id,'Administrative passwords set',stamp()),
+   ]);
+   if(!results[1].meta.changes)throw fail('Admin setup is already complete.',409);
+   return c.json({ok:true});
+  }
+  const existing=action==='login'?await findLogin(c,username,login):null;
   if(action==='login'){
-   if(config?.setup_pending||!await matches(b.password,existing)||existing.disabled)throw fail('Incorrect username or password.',401);
+   if(!config||!await matches(b.password,existing)||existing.disabled)throw fail('Incorrect username or password.',401);
    return issue(c,existing.id,null,existing);
   }
   if(action==='register'){
-   if(!config?.registration||config.setup_pending)throw fail('New registrations are closed.',403);
+   if(!config?.registration)throw fail('New registrations are closed.',403);
    const id=crypto.randomUUID(),salt=random();
    const result=await query(c,`INSERT OR IGNORE INTO accounts(id,username,digest,salt,role)
-     SELECT ?,?,?,?,'member' WHERE EXISTS(SELECT 1 FROM installation WHERE id=1 AND registration=1 AND setup_pending=0)`,id,username,await digest(b.password,salt),salt).run();
+     SELECT ?,?,?,?,'member' WHERE EXISTS(SELECT 1 FROM installation WHERE id=1 AND registration=1)`,id,username,await digest(b.password,salt),salt).run();
    if(!result.meta.changes)throw fail('Could not create account. Check registration or sign in.',409);
    return issue(c,id);
   }
@@ -124,7 +137,8 @@ export function installAuth(app,{query,json,ok,fail}){
  app.get('/api/work/admin',async c=>{
   const a=requireAdmin(c), config=await getInstall(c);
   const accounts=(await query(c,"SELECT id,username,disabled,digest='' AS needs_password FROM accounts ORDER BY username LIMIT 500").all()).results;
-  const events=(await query(c,`SELECT e.action,e.recorded,a.username actor,w.username workspace FROM account_events e
+  const events=(await query(c,`SELECT e.action,e.recorded,a.username actor,w.username workspace FROM (SELECT actor, workspace, action, recorded FROM account_events
+      UNION ALL SELECT actor, workspace, 'Admin workspace opened', recorded FROM admin_signins) e
     JOIN accounts a ON a.id=e.actor LEFT JOIN accounts w ON w.id=e.workspace ORDER BY e.recorded DESC LIMIT 100`).all()).results;
   return c.json({accounts:accounts.map(x=>({...x,owner:x.id===a.actor})),events,registration:config.registration===1});
  });
@@ -141,7 +155,7 @@ export function installAuth(app,{query,json,ok,fail}){
    if(target.disabled)throw fail('Enable this account before opening its workspace.',409);
    return issue(c,a.actor,target.id);
   }
-  if(target.id===a.actor)throw fail('The installation owner cannot be changed here.',403);
+  if(target.id===a.actor&&action!=='reset')throw fail('The installation owner cannot be disabled.',403);
   const batch=[];
   if(action==='reset'){
    ok(password(b.password),'Enter a new password of 12–128 characters.');

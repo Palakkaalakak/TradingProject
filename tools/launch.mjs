@@ -122,7 +122,7 @@ try {
     if (resetAccess) {
       const { code } = await done(spawn(process.execPath, [wrangler, 'd1', 'execute', 'trading-local', '--local', '--file', 'tools/reset-access.sql'], { cwd: root, stdio: 'inherit', env }));
       if (code !== 0) throw new Error('Access reset failed. See the database output above.');
-      console.log('Passwords and sessions reset; account names and trading records were kept. Set the admin password when the site opens.');
+      console.log('All local accounts, admin setup and trading records were deleted. Set up Verdant again when the site opens.');
     }
     await serve();
   } else {

@@ -1,7 +1,7 @@
 // Workspace data is never sent to GitHub unencrypted. Sessions and machine secrets are not portable.
 const tables={
  accounts:'id username digest salt role settings disabled legacy_login',
- installation:'id owner registration setup_pending',
+ installation:'id owner registration first_digest first_salt second_digest second_salt',
  account_events:'id actor workspace action recorded',
  collections:'id account kind name symbols',
  trades:'id account effective recorded payload portfolio',
@@ -12,9 +12,9 @@ const tables={
  snapshot_chunks:'snapshot part rows',
 };
 const schema=Object.entries(tables).map(([table,cols])=>[table,cols.split(' ')]);
-const filename='verdant-workspace.v1.enc', limit=900_000, expandedLimit=12_000_000;
+const filename='verdant-workspace.v2.enc', limit=900_000, expandedLimit=12_000_000;
 const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
-const aad=encoder.encode('Verdant workspace v1');
+const aad=encoder.encode('Verdant workspace v2');
 const hexKey=/^[a-f0-9]{64}$/i, shaPattern=/^[a-f0-9]{40}$/i;
 const apiRoot='https://api.github.com';
 export const localWorkspace=c=>String(c.env.VERDANT_LOCAL_SETUP)==='1'&&['127.0.0.1','localhost','[::1]'].includes(new URL(c.req.url).hostname);
@@ -41,12 +41,12 @@ async function seal(data,key){
  const zipped=await transform(plain,new CompressionStream('gzip'),limit-29);
  const iv=crypto.getRandomValues(new Uint8Array(12));
  const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},await keyFor(key),zipped));
- const bytes=new Uint8Array(13+encrypted.length);bytes[0]=1;bytes.set(iv,1);bytes.set(encrypted,13);
+ const bytes=new Uint8Array(13+encrypted.length);bytes[0]=2;bytes.set(iv,1);bytes.set(encrypted,13);
  return toBase64(bytes);
 }
 async function unseal(content,key){
  const bytes=fromBase64(content);
- if(bytes[0]!==1||bytes.length>limit||bytes.length<30)throw Error('Invalid backup.');
+ if(bytes[0]!==2||bytes.length>limit||bytes.length<30)throw Error('Invalid backup.');
  const zipped=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(1,13),additionalData:aad},await keyFor(key),bytes.subarray(13));
  const plain=await transform(zipped,new DecompressionStream('gzip'),expandedLimit);
  return JSON.parse(decoder.decode(plain));
@@ -56,7 +56,7 @@ export function installGithubSync(app,{query,json,fail}){
  const sync=c=>query(c,'SELECT * FROM workspace_sync WHERE id=1').first();
  const populated=c=>query(c,'SELECT 1 FROM accounts LIMIT 1').first();
  const emptyOwner=c=>query(c,`SELECT 1 AS eligible WHERE (SELECT COUNT(*) FROM accounts)=1
-  AND EXISTS(SELECT 1 FROM installation WHERE setup_pending=0)
+  AND EXISTS(SELECT 1 FROM installation WHERE id=1)
   AND NOT EXISTS(SELECT 1 FROM collections) AND NOT EXISTS(SELECT 1 FROM trades)
   AND NOT EXISTS(SELECT 1 FROM plans) AND NOT EXISTS(SELECT 1 FROM chain_snapshots)`);
  const localOnly=c=>{if(!localWorkspace(c))throw fail('GitHub backup is available only in the localhost app.',404);};
@@ -96,12 +96,12 @@ export function installGithubSync(app,{query,json,fail}){
   if(action==='save'){
    const [meta,...rows]=await c.env.DB.batch([query(c,'SELECT * FROM workspace_sync WHERE id=1'),...schema.map(([table,cols])=>query(c,`SELECT ${cols.join(',')} FROM ${table}`))]);
    const local=meta.results[0], installation=rows[1].results[0];
-   if(installation?.owner!==c.get('account').actor||installation.setup_pending)throw fail('Sign in as the workspace administrator first.',403);
+   if(installation?.owner!==c.get('account').actor)throw fail('Sign in as the workspace administrator first.',403);
    if(local.repository&&local.repository!==repo||local.remote_sha!==sha)throw conflict();
    // Verify that subsequent saves do not accidentally change the recovery key.
    if(remote){try{await unseal(remote.content,b.key);}catch{throw fail('The recovery key does not unlock the existing GitHub backup.');}}
    if(sha&&local.saved_revision===local.revision)return c.json({ok:true,unchanged:true});
-   const data={version:1,tables:Object.fromEntries(schema.map(([table,cols],i)=>[table,rows[i].results.map(row=>cols.map(col=>row[col]))]))};
+   const data={version:2,tables:Object.fromEntries(schema.map(([table,cols],i)=>[table,rows[i].results.map(row=>cols.map(col=>row[col]))]))};
    let encrypted;try{encrypted=await seal(data,b.key);}catch{throw fail('Could not encrypt the backup. The workspace may exceed the current backup size limit.',413);}
    const write=await github(path,'PUT',{branch,content:encrypted,message:'Save encrypted Verdant workspace',...(sha?{sha}:{})});
    if(write.status===409||write.status===422)throw conflict();
@@ -121,10 +121,10 @@ export function installGithubSync(app,{query,json,fail}){
   const replace=b.replace===true&&!local.repository&&replaceable.results.length>0;
   if((local.repository&&local.repository!==repo)||(hasAccounts&&local.saved_revision!==local.revision&&!replace))throw conflict();
   let data;try{data=await unseal(remote.content,b.key);}catch{throw fail('The recovery key does not unlock this backup, or the backup is damaged.');}
-  if(data?.version!==1||!schema.every(([table,cols])=>Array.isArray(data.tables?.[table])&&data.tables[table].every(row=>Array.isArray(row)&&row.length===cols.length&&row.every(x=>x===null||typeof x==='string'||typeof x==='number')))||data.tables.installation.length!==1||data.tables.installation[0][3]!==0)throw fail('This backup uses an unsupported workspace format.');
+  if(data?.version!==2||!schema.every(([table,cols])=>Array.isArray(data.tables?.[table])&&data.tables[table].every(row=>Array.isArray(row)&&row.length===cols.length&&row.every(x=>x===null||typeof x==='string'||typeof x==='number')))||data.tables.installation.length!==1||!data.tables.installation[0].slice(3).every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))throw fail('This backup uses an unsupported workspace format.');
   if(local.remote_sha===sha)return c.json({ok:true,unchanged:true});
   const batch=[query(c,'UPDATE workspace_sync SET revision=CASE WHEN revision=? THEN revision ELSE -1 END WHERE id=1',local.revision)];
-  for(const table of ['sessions','auth_budget',...Object.keys(tables).reverse()])batch.push(query(c,`DELETE FROM ${table}`));
+  for(const table of ['sessions','admin_challenges','auth_budget',...Object.keys(tables).reverse()])batch.push(query(c,`DELETE FROM ${table}`));
   for(const [table,cols] of schema){
    const select=cols.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',');
    // Pack into bounded parameters to avoid a separate D1 statement for every record.

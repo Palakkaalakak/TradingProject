@@ -28,7 +28,7 @@ git merge-base --is-ancestor HEAD FETCH_HEAD || (
 git merge --ff-only FETCH_HEAD || goto :failed
 echo.
 git log -1 --format="Updated to %%h - %%s"
-echo Opening Verdant. GitHub backup setup is in the localhost app.
+echo Opening Verdant. This release resets local accounts and data once when migration 0006 applies.
 call "Start Trading.bat" --owner-server || exit /b 1
 exit /b 0
 
