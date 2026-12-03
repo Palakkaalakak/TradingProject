@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-03 — One shared workspace owner and fresh sign-in
+
+- **Author:** AI coding assistant.
+- **Changes:** Made the Windows launcher open a configured shared HTTPS workspace unless the server operator explicitly starts local mode. Removed the second owner password and verification challenge, revoked old sessions, and kept new tokens only in the active document. Added an operator-only reset that invalidates passwords without deleting usernames, workspace IDs or trading data.
+- **Verification:** All 23 tests, production build and `git diff --check` passed. Applied migrations and ran the reset SQL on isolated Wrangler D1; HTTP smoke covered owner setup, registration, access, old cookies and logout. Chromium loaded the sign-in gate from a protected hash deep link without console messages. Linux launcher checks covered shared URL and invalid flags.
+- **Open:** No native Windows run, deployment, or reset of a real user database was performed.
+
 ## 2026-12-02 — Username-based accounts
 
 - **Author:** AI coding assistant.

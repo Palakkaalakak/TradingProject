@@ -10,6 +10,10 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const host = '127.0.0.1';
 const port = 3000;
 const url = `http://${host}:${port}`;
+const args = process.argv.slice(2);
+const ownerServer = args.includes('--owner-server');
+const resetAccess = args.includes('--reset-access');
+const suppliedURL = args.find(arg => arg.startsWith('--workspace-url='))?.slice('--workspace-url='.length);
 const windows = process.platform === 'win32';
 const env = { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' };
 const stamp = join(root, 'node_modules', '.verdant-lock');
@@ -61,15 +65,15 @@ async function ready() {
   } catch { return false; }
 }
 
-async function openBrowser() {
-  if (process.argv.includes('--no-browser')) return;
-  const [program, args] = windows ? ['cmd.exe', ['/d', '/c', 'start', '', url]]
-    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+async function openBrowser(target) {
+  if (args.includes('--no-browser')) return;
+  const [program, openerArgs] = windows ? ['rundll32.exe', ['url.dll,FileProtocolHandler', target]]
+    : process.platform === 'darwin' ? ['open', [target]] : ['xdg-open', [target]];
   try {
-    const { code } = await done(spawn(program, args, { cwd: root, stdio: 'ignore', windowsHide: true }));
+    const { code } = await done(spawn(program, openerArgs, { cwd: root, stdio: 'ignore', windowsHide: true }));
     if (code !== 0) throw new Error('Browser opener returned an error.');
   } catch {
-    console.log(`Could not open the default browser automatically. Visit ${url}`);
+    console.log(`Could not open the default browser automatically. Visit ${target}`);
   }
 }
 
@@ -86,7 +90,7 @@ async function serve() {
     while (!stopped && Date.now() < deadline) {
       if (await ready() && !stopped) {
         console.log(`Verdant is ready at ${url}. Close this window or press Ctrl+C to stop.`);
-        await openBrowser();
+        await openBrowser(url);
         const result = await closing;
         if (!intentional && result.code !== 0) throw result.error || new Error('The local server exited unexpectedly.');
         return;
@@ -106,11 +110,29 @@ async function serve() {
 try {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 12)) throw new Error('Node.js 22.12+ and npm are required. Install a current Node.js LTS release.');
-  await requireFreePort();
-  await ensureDependencies();
-  await npm('run', 'build');
-  await npm('run', 'db:local');
-  await serve();
+  if (args.some(arg => !['--owner-server', '--reset-access', '--no-browser'].includes(arg) && !arg.startsWith('--workspace-url='))) throw new Error('Unknown launcher option.');
+  if (resetAccess && !ownerServer) throw new Error('--reset-access requires --owner-server on the PC that holds the workspace database.');
+  if (ownerServer && suppliedURL !== undefined) throw new Error('Choose either the local owner server or a shared workspace URL.');
+  if (ownerServer) {
+    await requireFreePort();
+    await ensureDependencies();
+    await npm('run', 'build');
+    await npm('run', 'db:local');
+    if (resetAccess) {
+      const { code } = await done(spawn(process.execPath, [wrangler, 'd1', 'execute', 'trading-local', '--local', '--file', 'tools/reset-access.sql'], { cwd: root, stdio: 'inherit', env }));
+      if (code !== 0) throw new Error('Access reset failed. See the database output above.');
+      console.log('Passwords and sessions reset; account names and trading records were kept. Set the admin password when the site opens.');
+    }
+    await serve();
+  } else {
+    const shared = suppliedURL ?? env.VERDANT_WORKSPACE_URL;
+    if (!shared) throw new Error('Set VERDANT_WORKSPACE_URL to your shared HTTPS workspace, or use --workspace-url=https://your-site. Use --owner-server only on the PC running a local workspace.');
+    let target;
+    try { target = new URL(shared); } catch { throw new Error('Enter a valid shared HTTPS workspace URL.'); }
+    if (target.protocol !== 'https:' || target.username || target.password) throw new Error('Enter a shared HTTPS workspace URL without embedded credentials.');
+    console.log(`Open the shared Verdant workspace at ${target.href}`);
+    await openBrowser(target.href);
+  }
 } catch (error) {
   console.error(`Trading startup: ${error.message}`);
   process.exitCode = 1;

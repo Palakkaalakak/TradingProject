@@ -28,8 +28,8 @@ git merge-base --is-ancestor HEAD FETCH_HEAD || (
 git merge --ff-only FETCH_HEAD || goto :failed
 echo.
 git log -1 --format="Updated to %%h - %%s"
-echo Close any running Trading window, then double-click "Start Trading.bat" again.
-echo Startup refreshes dependencies, rebuilds the site, and applies pending local migrations.
+echo Close any running Trading window. Shared workspace users can open their existing HTTPS link.
+echo Local server operators should run "Start Trading.bat" --owner-server to build and migrate.
 pause
 exit /b 0
 

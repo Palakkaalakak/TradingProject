@@ -7,8 +7,9 @@ const paths={logo:'<path d="M4 5h4l4 8 4-8h4l-8 15z" fill="currentColor" stroke=
 const icon=(name,n=18)=>`<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]||paths.chart}</svg>`;
 const nav=[['overview','grid','Overview'],['options','layers','Options Lab'],['journal','book','Trade Journal'],['analytics','chart','Analytics'],['plans','bolt','Automation'],['collections','layers','Collections'],['scanner','search','Scanner'],['library','book','Setup Library'],['history','clock','Quote History'],['settings','settings','Settings']];
 const defaults={equity:50000,risk:1,allocation:20,width:5,fee:0,target:null,accent:'green'};
-const state={view:'overview',user:null,watch:{},trades:[],plans:[],chain:null,legs:[],strategy:'Iron Condor',symbol:'SPY',settings:{...defaults},scenario:{iv:0,days:0,range:8,show:true},chainRange:4,mode:'auto',filter:'',group:'strategy'};
-let workspaceReady=false;
+const initialState=()=>({view:'overview',user:null,watch:{},trades:[],plans:[],chain:null,legs:[],strategy:'Iron Condor',symbol:'SPY',settings:{...defaults},scenario:{iv:0,days:0,range:8,show:true},chainRange:4,mode:'auto',filter:'',group:'strategy'});
+const state=initialState();
+let workspaceReady=false, sessionToken=null;
 let chainJob=0, buildJob=0, toastTimer, activeChainKey=null;
 const browserChainCache=new Map();
 async function chainData(symbol,expiry){
@@ -29,41 +30,40 @@ const empty=(title,copy,action='')=>`<div class="empty"><span class="icon-tile">
 const signedValue=t=>t.legs.reduce((sum,l)=>sum+l.qty*l.multiplier*l.premium,0);
 const profit=t=>t.exit?(t.exit.value-signedValue(t))*t.qty-t.fee-t.exit.fee:null;
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('visible'),4800);}
-async function api(path,method='GET',data){const res=await fetch('/api/'+path,{method,signal:AbortSignal.timeout(45000),headers:data?{'content-type':'application/json'}:{},body:data?JSON.stringify(data):undefined});const obj=await res.json();if(!res.ok){if(res.status===401&&workspaceReady&&/^(?:work\/|market$|chain\?)/.test(path)){workspaceReady=false;$('#dialog').close();gate('loading');location.reload();}throw Error(obj.error||'Request failed.');}return obj;}
+async function api(path,method='GET',data){
+ const token=sessionToken;
+ const res=await fetch('/api/'+path,{method,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(45000),headers:{...(token?{authorization:`Bearer ${token}`}:{}),...(data?{'content-type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});
+ const obj=await res.json();
+ if(token!==sessionToken)throw Error('Workspace changed.');
+ if(!res.ok){if(res.status===401&&workspaceReady&&/^(?:work\/|market$|chain\?)/.test(path)){workspaceReady=false;sessionToken=null;$('#dialog').close();gate('loading');location.reload();}throw Error(obj.error||'Request failed.');}
+ return obj;
+}
 function route(v){location.hash=v;}
 function view(){const v=location.hash.slice(1);return [...nav.map(n=>n[0]),'audit','admin'].includes(v)?v:'overview';}
 function dialog(title,subtitle,body,onSubmit){const d=$('#dialog');d.innerHTML=`<form><div class="dialog-head"><div><h2 id="dialog-title">${title}</h2><p>${subtitle}</p></div><button type="button" class="icon-btn" aria-label="Close dialog" data-action="dismiss">${icon('close')}</button></div>${body}<p class="form-error" role="alert"></p></form>`;if(!d.open)d.showModal();d.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,submit=e.submitter; if(submit)submit.disabled=true; $('.form-error',f).textContent='';try{await onSubmit(Object.fromEntries(new FormData(f)),f);}catch(err){$('.form-error',f).textContent=err.message;}finally{if(submit)submit.disabled=false;}};return d;}
 const submit=text=>`<div class="dialog-actions">${btn('Cancel','dismiss')}<button class="btn primary" type="submit">${text}</button></div>`;
-function gate(mode,message='',challenge=null){
- const register=mode==='register', setup=mode==='setup', verify=mode==='verify', pending=mode==='loading', unavailable=mode==='error';
- const title={loading:'Connecting to Verdant',error:'Workspace unavailable',register:'Create an account',setup:'Set up the owner',verify:'Administrative verification',signin:'Sign in to Verdant'}[mode];
- const credentials=`${field('username','Username','','text',`required maxlength="${register?48:254}" autocomplete="username" autocapitalize="none" spellcheck="false"`)}${field('password',setup?'Primary owner password':'Password','','password',`required minlength="12" maxlength="128" autocomplete="${setup||register?'new-password':'current-password'}"`)}`;
- const second=field('second',setup?'Distinct second owner password':'Second owner password','','password',`required minlength="12" maxlength="128" autocomplete="${setup?'new-password':'off'}"`);
- const switcher=mode==='signin'?state.registration?btn('Create a paper account','register','quiet'):state.setup&&state.setupAllowed?btn('Set up this installation','owner-setup','quiet'):'':btn('Back to sign in','signin','quiet');
- const intro=setup?'Set up an owner for this database. Keep both passwords separate. When upgrading, use the existing owner’s sign-in and primary password.':verify?'Enter the second owner password to open the selected workspace.':state.setup&&!state.setupAllowed?'Owner setup on this host requires the server administrator to configure an installation key.':'Access your private paper trading workspace for US stocks and options.';
- const usernameTip=register||setup?'<p>Choose a username with 3–48 characters: letters, numbers, dots, underscores or hyphens. Start with a letter or number.</p>':'';
- const content=pending?'<p role="status">Checking your session…</p>':unavailable?`<p role="alert">${esc(message)}</p>${btn('Try again','retry-session','outline')}`:`<p>${intro}</p><form id="gate-form">${verify?second:credentials}${usernameTip}${setup?second+(state.setupKey?field('setupKey','Installation key','','password','required maxlength="512" autocomplete="off"'):''):''}<p class="form-error" role="alert"></p><button class="btn primary" type="submit">${setup?'Finish setup':register?'Create account':verify?'Verify':'Sign in'}</button>${switcher}</form>`;
+function gate(mode,message=''){
+ const register=mode==='register', setup=mode==='setup', pending=mode==='loading', unavailable=mode==='error';
+ const title={loading:'Connecting to Verdant',error:'Workspace unavailable',register:'Create an account',setup:'Set the admin password',signin:'Sign in to Verdant'}[mode];
+ const credentials=`${field('username',setup?'Admin username':'Username','','text',`required maxlength="${register?48:254}" autocomplete="username" autocapitalize="none" spellcheck="false"`)}${field('password',setup?'Admin password':'Password','','password',`required minlength="12" maxlength="128" autocomplete="${setup||register?'new-password':'current-password'}"`)}`;
+ const switcher=mode==='signin'?state.registration?btn('Create a paper account','register','quiet'):state.setup&&state.setupAllowed?btn('Admin setup','owner-setup','quiet'):'':btn('Back to sign in','signin','quiet');
+ const intro=setup?'Choose one admin password. If you are resetting an existing workspace, use the existing admin username.':state.setup?'This workspace is not ready for sign-in. Contact the administrator.':'Access your private paper trading workspace for US stocks and options.';
+ const usernameTip=register||setup?'<p>New usernames use 3–48 letters, numbers, dots, underscores or hyphens and start with a letter or number.</p>':'';
+ const key=setup&&state.setupKey?field('setupKey','Installation key','','password','required maxlength="512" autocomplete="off"'):'';
+ const content=pending?'<p role="status">Connecting…</p>':unavailable?`<p role="alert">${esc(message)}</p>${btn('Try again','retry-session','outline')}`:`<p>${intro}</p><form id="gate-form" autocomplete="off">${credentials}${usernameTip}${key}<p class="form-error" role="alert"></p><button class="btn primary" type="submit">${setup?'Finish setup':register?'Create account':'Sign in'}</button>${switcher}</form>`;
  $('#shell').innerHTML=`<main class="gate"><section class="panel gate-card" aria-labelledby="gate-title"><div class="brand gate-brand"><span class="brand-icon">${icon('logo',23)}</span><span><b>verdant<span>.</span></b><small>TRADING WORKSPACE</small></span></div><h1 id="gate-title">${title}</h1>${content}<p class="gate-note"><span class="live-dot"></span> Paper mode · No live orders</p></section></main>`;
  const form=$('#gate-form');
  if(!form)return;
- let busy=false, elevated=false;
- form.onkeydown=e=>{
-  if(mode==='signin'&&e.target.name==='password'&&e.ctrlKey&&e.shiftKey&&e.key==='Enter'){
-   e.preventDefault();elevated=true;form.requestSubmit();elevated=false;
-  }
- };
+ let busy=false;
  form.onsubmit=async e=>{
   e.preventDefault();if(busy)return;busy=true;
   const body=Object.fromEntries(new FormData(form));
   for(const control of form.elements)control.disabled=true;
   const error=$('.form-error',form);error.textContent='';
   try{
-   if(elevated){const result=await api('auth/challenge','POST',body);gate('verify','',result.challenge);$('#gate-form input').focus();return;}
-   await api(`auth/${mode==='signin'?'login':mode}`,'POST',verify?{...body,challenge}:body);await openWorkspace();
-  }catch(err){
-   if(verify){gate('signin');$('#gate-form .form-error').textContent=err.message;return;}
-   error.textContent=err.message;for(const control of form.elements)control.disabled=false;busy=false;
-  }
+   const result=await api(`auth/${mode==='signin'?'login':mode}`,'POST',body);
+   sessionToken=result.token;await openWorkspace();
+  }catch(err){error.textContent=err.message;for(const control of form.elements)control.disabled=false;busy=false;}
  };
 }
 async function openWorkspace(){
@@ -71,7 +71,7 @@ async function openWorkspace(){
  try{
   const session=await api('session');
   state.user=session.user;state.provider=session.provider;state.setup=session.setup;state.setupAllowed=session.setupAllowed;state.setupKey=session.setupKey;state.registration=session.registration;
-  if(!state.user){gate(state.setup&&state.setupAllowed?'setup':'signin');return;}
+  if(!state.user){sessionToken=null;gate(state.setup&&state.setupAllowed&&!state.setupKey?'setup':'signin');return;}
   state.settings={...defaults,...state.user.settings};
   await Promise.all([refreshWork(),api('market').then(r=>{state.watch=r.watch;})]);
   workspaceReady=true;
@@ -79,6 +79,14 @@ async function openWorkspace(){
  }catch(err){workspaceReady=false;gate('error',err.message);}
 }
 async function refreshWork(){const [t,p,a,lists,admin]=await Promise.all([api('work/trades'),api('work/plans'),state.user.role==='admin'?api('work/audit'):Promise.resolve({audit:[]}),api('work/collections'),state.user.role==='admin'?api('work/admin'):null]);state.trades=t.trades;state.plans=p.plans;state.audit=a.audit;state.collections=lists.collections;state.admin=admin;}
+function switchWorkspace(token){
+ workspaceReady=false;sessionToken=token;setFocus('');
+ $('#dialog').close();$('#dialog').replaceChildren();$('#toast').classList.remove('visible');
+ chainJob++;buildJob++;activeChainKey=null;browserChainCache.clear();
+ for(const key of Object.keys(state))delete state[key];
+ Object.assign(state,initialState());
+ return openWorkspace();
+}
 function shell(){const links=nav.filter(x=>x[0]!=='settings');const link=([key,glyph,name])=>`<a class="nav-link ${state.view===key?'active':''}" href="#${key}" ${state.view===key?'aria-current="page"':''}>${icon(glyph)}<span>${name}</span>${state.view===key?'<i></i>':''}</a>`;
  $('#shell').innerHTML=`<aside class="sidebar" id="sidebar"><a class="brand" href="#overview"><span class="brand-icon">${icon('logo',23)}</span><span><b>verdant<span>.</span></b><small>TRADING WORKSPACE</small></span></a><div class="workspace"><span class="workspace-icon">${icon('layers',16)}</span><span><b>Paper workspace</b><small>US equities & options</small></span><span class="live-dot"></span></div><div class="nav-label">WORKSPACE</div><nav aria-label="Workspace">${links.map(link).join('')}</nav><div class="nav-label secondary-label">PREFERENCES</div><nav aria-label="Preferences">${link(nav.at(-1))}${state.user?.role==='admin'?link(['audit','shield','Admin ledger'])+link(['admin','shield','Account controls']):''}</nav><div class="sidebar-foot"><div class="paper-note"><span class="live-dot"></span> Paper mode enabled<small>No live orders are placed.</small></div><button data-action="logout" class="identity"><span class="avatar">${esc(state.user.username[0].toUpperCase())}</span><span><b>${esc(state.user.username)}</b><small>${state.user.role==='admin'?'Admin session · Sign out':'Sign out'}</small></span>${icon('chevron',14)}</button></div></aside><div class="page"><header class="topbar"><button class="icon-btn mobile-menu" data-action="menu" aria-label="Toggle navigation" aria-controls="sidebar" aria-expanded="false">${icon('menu')}</button><div class="crumb">Workspace ${icon('chevron',12)} <b>${(nav.find(n=>n[0]===state.view)||['','',state.view==='admin'?'Account controls':'Admin ledger'])[2]}</b></div><div class="top-actions"><form id="symbol-search" class="symbol-search">${icon('search',16)}<input name="symbol" aria-label="Search symbol" placeholder="Search symbol…" maxlength="10" autocomplete="off"><kbd>/</kbd></form><span class="mode-pill"><span class="live-dot"></span> PAPER TRADING</span></div></header><main id="main"></main></div>`;}
 const heading=(over,title,subtitle,action='')=>`<div class="intro"><div><div class="eyebrow"><span></span>${over}</div><h1>${title}</h1><p>${subtitle}</p></div>${action}</div>`;
@@ -179,8 +187,8 @@ function settings(){const s=state.settings;return `${heading('WORKSPACE PREFEREN
 function audit(){return `${heading('ADMINISTRATION','Admin ledger','Inspect recorded actions and the reasons behind backdated orders.')}
 <section class="panel content-panel">${panel('Audit trail','Only visible to administrators in their own workspace.')}${state.user?.role!=='admin'?empty('Administrative access required','This ledger is not visible to member accounts.'):!state.audit?.length?empty('No administrative entries','Backdate a paper trade or exit with a reason to populate this ledger.'):`<div class="scroll"><table class="records"><thead><tr><th>Recorded</th><th>Actor</th><th>Action</th><th>Reason</th><th>Snapshot</th></tr></thead><tbody>${state.audit.map(a=>`<tr><td>${esc(a.recorded)}</td><td>${esc(a.actor_username??a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.reason)}</td><td><details><summary>View</summary><pre>${esc(JSON.stringify(JSON.parse(a.snapshot),null,2))}</pre></details></td></tr>`).join('')}</tbody></table></div>`}</section>`;}
 function exportTrades(){const url=URL.createObjectURL(new Blob([JSON.stringify({exported:new Date().toISOString(),trades:state.trades,plans:state.plans,collections:state.collections,settings:state.settings},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='verdant-paper-journal.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-const workspace=workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,openScanChain:(symbol,expiry)=>{route('options');loadChain(symbol,expiry);}});
-const actions={...workspace.actions,'focus-tab':()=>setFocus(state.focus==='tab'?'':'tab'),'focus-graph':()=>{setFocus('payoff');$('.chart-wrap .focus-exit')?.focus();},'focus-analytics':()=>{setFocus('analytics');$('.history-curve .focus-exit')?.focus();},'exit-focus':()=>setFocus(''),menu:e=>e.setAttribute('aria-expanded',String($('#sidebar').classList.toggle('mobile-open'))),signin:()=>gate('signin'),register:()=>gate('register'),'owner-setup':()=>gate('setup'),'retry-session':openWorkspace,dismiss:()=>$('#dialog').close(),logout:async()=>{await api('auth/logout','POST',{});workspaceReady=false;gate('loading');location.reload();},retry:()=>loadChain(state.symbol),demo:()=>{state.mode='demo';state.chain=null;state.legs=[];loadChain(state.symbol);},symbol:e=>{route('options');loadChain(e.dataset.symbol);},build:buildDialog,clear:()=>{buildJob++;state.legs=[];state.strategy='Custom Legs';renderWorkbench();},'edit-legs':editLegs,leg:e=>{const o=state.chain?.rows.find(l=>l.id===e.dataset.id);if(!o||mid(o)===null){toast('This contract has no usable premium.');return;}if(state.legs.length>=12&&!state.legs.some(l=>l.id===o.id)){toast('You can add up to 12 legs.');return;}state.legs=state.legs.some(l=>l.id===o.id)?state.legs.filter(l=>l.id!==o.id):[...state.legs,{...o,qty:1,premium:mid(o)}];state.strategy='Custom Legs';renderWorkbench();},trade:()=>tradeDialog(),'spread-trade':()=>tradeDialog(true),inspect:e=>inspectTrade(e.dataset.id),exit:e=>closeTrade(e.dataset.id),plan:planDialog,'run-plan':e=>runPlan(e.dataset.id),export:exportTrades};
+const workspace=workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,switchWorkspace,openScanChain:(symbol,expiry)=>{route('options');loadChain(symbol,expiry);}});
+const actions={...workspace.actions,'focus-tab':()=>setFocus(state.focus==='tab'?'':'tab'),'focus-graph':()=>{setFocus('payoff');$('.chart-wrap .focus-exit')?.focus();},'focus-analytics':()=>{setFocus('analytics');$('.history-curve .focus-exit')?.focus();},'exit-focus':()=>setFocus(''),menu:e=>e.setAttribute('aria-expanded',String($('#sidebar').classList.toggle('mobile-open'))),signin:()=>gate('signin'),register:()=>gate('register'),'owner-setup':()=>gate('setup'),'retry-session':openWorkspace,dismiss:()=>$('#dialog').close(),logout:async()=>{try{await api('auth/logout','POST',{});}finally{sessionToken=null;workspaceReady=false;gate('loading');location.reload();}},retry:()=>loadChain(state.symbol),demo:()=>{state.mode='demo';state.chain=null;state.legs=[];loadChain(state.symbol);},symbol:e=>{route('options');loadChain(e.dataset.symbol);},build:buildDialog,clear:()=>{buildJob++;state.legs=[];state.strategy='Custom Legs';renderWorkbench();},'edit-legs':editLegs,leg:e=>{const o=state.chain?.rows.find(l=>l.id===e.dataset.id);if(!o||mid(o)===null){toast('This contract has no usable premium.');return;}if(state.legs.length>=12&&!state.legs.some(l=>l.id===o.id)){toast('You can add up to 12 legs.');return;}state.legs=state.legs.some(l=>l.id===o.id)?state.legs.filter(l=>l.id!==o.id):[...state.legs,{...o,qty:1,premium:mid(o)}];state.strategy='Custom Legs';renderWorkbench();},trade:()=>tradeDialog(),'spread-trade':()=>tradeDialog(true),inspect:e=>inspectTrade(e.dataset.id),exit:e=>closeTrade(e.dataset.id),plan:planDialog,'run-plan':e=>runPlan(e.dataset.id),export:exportTrades};
 document.addEventListener('click',async e=>{const target=e.target.closest('[data-action]');if(!target||target.disabled)return;try{await actions[target.dataset.action]?.(target);}catch(err){toast(err.message);}});
 document.addEventListener('submit',async e=>{const f=e.target;if(!['symbol-search','chain-search','settings-form','scan-form','snapshot-form'].includes(f.id))return;e.preventDefault();const b=Object.fromEntries(new FormData(f));try{if(f.id==='scan-form')await workspace.runScan(b);else if(f.id==='snapshot-form')await workspace.loadSnapshots(b.symbol.trim().toUpperCase());else if(f.id==='settings-form'){await saveSettings({equity:+b.equity,risk:+b.risk,allocation:+b.allocation,width:+b.width,fee:+b.fee,target:b.target?+b.target:null,accent:b.accent,autoCapture:!!b.autoCapture});toast('Preferences saved.');}else{if(f.id==='symbol-search')route('options');await loadChain(b.symbol);}}catch(err){toast(err.message);}});
 document.addEventListener('change',async e=>{const t=e.target;try{switch(t.id){case'portfolio-filter':state.portfolioFilter=t.value;render();$('#portfolio-filter')?.focus();break;case'expiry':await loadChain(state.symbol,t.value);break;case'strike-range':state.chainRange=+t.value;setupWorkbench();$('#strike-range')?.focus();break;case'strategy':state.strategy=t.value;if(state.strategy!=='Custom Legs')await buildSpread();else buildJob++;break;case'range':case'days':case'iv':case'show-model':state.scenario= {range:+$('#range').value,days:Math.min(365,Math.max(0,+$('#days').value)),iv:Math.min(200,Math.max(-95,+$('#iv').value)),show:$('#show-model').checked};$('#graph').innerHTML=chart();break;case'group':state.group=t.value;render();$('#group')?.focus();break;case'analytics-since':state.analyticsSince=t.value;render();break;case'analytics-until':state.analyticsUntil=t.value;render();break;case'status-filter':state.status=t.value;$('#journal-rows').innerHTML=journalRows();break;case'since':state.since=t.value;$('#journal-rows').innerHTML=journalRows();break;case'until':state.until=t.value;$('#journal-rows').innerHTML=journalRows();break;case'feed':state.mode=t.value;state.chain=null;state.legs=[];await loadChain(state.symbol);break;}}catch(err){if(t.id==='strategy'){state.legs=[];renderWorkbench();}toast(err.message);}});
@@ -201,5 +209,11 @@ async function reconcilePlans(){
 setInterval(reconcilePlans,180000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)reconcilePlans();});
 window.addEventListener('hashchange',()=>{render();window.scrollTo(0,0);});
+window.addEventListener('pagehide',()=>{
+ if(sessionToken){
+  fetch('/api/auth/logout',{method:'POST',headers:{authorization:`Bearer ${sessionToken}`},credentials:'omit',keepalive:true}).catch(()=>{});
+  sessionToken=null;workspaceReady=false;$('#dialog').close();gate('loading');
+ }
+});
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 openWorkspace();

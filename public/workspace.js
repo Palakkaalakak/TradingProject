@@ -2,7 +2,7 @@ import {money,pnl,presets} from './engine.js';
 import {entries,quoteComparison,strategyGuide} from './research.js';
 
 const symbols=text=>[...new Set(text.toUpperCase().split(/[\s,]+/).filter(Boolean))];
-export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,openScanChain}){
+export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,switchWorkspace,openScanChain}){
  const portfolios=()=>state.collections.filter(c=>c.kind==='portfolio');
  const portfolioName=id=>portfolios().find(c=>c.id===id)?.name??'Unassigned';
  const portfolioOptions=(id='',all=false)=>`${all?`<option value="*" ${id==='*'?'selected':''}>All portfolios</option>`:''}<option value="">Unassigned</option>${portfolios().map(c=>`<option value="${esc(c.id)}" ${c.id===id?'selected':''}>${esc(c.name)}</option>`).join('')}`;
@@ -24,9 +24,9 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   }).join('')||'<p>Nothing saved yet.</p>'}</div></section>`).join('')}`;
  }
  function admin(){
-  if(state.user.role!=='admin')return heading('ADMINISTRATION','Access required','Sign in with administrative verification to access these controls.');
+  if(state.user.role!=='admin')return heading('ADMINISTRATION','Access required','Sign in as the administrator to access these controls.');
   const data=state.admin;
-  return `${heading('ADMINISTRATION','Account controls',`Operator: ${esc(state.user.actor)} · Selected workspace: ${esc(state.user.username)}`)}<section class="panel content-panel">${panel('Registrations','This does not prevent existing users from signing in.',btn(data.registration?'Pause registrations':'Open registrations','registration','outline'))}<div class="scroll"><table class="records"><thead><tr><th>Account</th><th>Status</th><th>Controls</th></tr></thead><tbody>${data.accounts.map(a=>`<tr><td>${esc(a.username)}</td><td>${a.owner?'Owner':a.disabled?'Disabled':'Enabled'}</td><td><div class="tool-row">${!a.disabled&&a.username!==state.user.username?button('Open workspace','admin-open',a.username):''}${!a.owner?button(a.disabled?'Enable':'Disable',a.disabled?'admin-enable':'admin-disable',a.username)+button('Reset password','admin-reset',a.username):''}</div></td></tr>`).join('')}</tbody></table></div></section><section class="panel content-panel">${panel('Account audit','Most recent account actions.')}<div class="scroll"><table class="records"><thead><tr><th>Recorded UTC</th><th>Action</th><th>Actor</th><th>Workspace</th></tr></thead><tbody>${data.events.map(e=>`<tr><td>${esc(e.recorded)}</td><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.workspace??'Installation')}</td></tr>`).join('')}</tbody></table></div></section>`;
+  return `${heading('ADMINISTRATION','Account controls',`Operator: ${esc(state.user.actor)} · Selected workspace: ${esc(state.user.username)}`)}<section class="panel content-panel">${panel('Registrations','This does not prevent existing users from signing in.',btn(data.registration?'Pause registrations':'Open registrations','registration','outline'))}<div class="scroll"><table class="records"><thead><tr><th>Account</th><th>Status</th><th>Controls</th></tr></thead><tbody>${data.accounts.map(a=>`<tr><td>${esc(a.username)}</td><td>${a.owner?'Owner':a.disabled?'Disabled':a.needs_password?'Needs new password':'Enabled'}</td><td><div class="tool-row">${!a.disabled&&a.username!==state.user.username?button('Open workspace','admin-open',a.username):''}${!a.owner?button(a.disabled?'Enable':'Disable',a.disabled?'admin-enable':'admin-disable',a.username)+button('Reset password','admin-reset',a.username):''}</div></td></tr>`).join('')}</tbody></table></div></section><section class="panel content-panel">${panel('Account audit','Most recent account actions.')}<div class="scroll"><table class="records"><thead><tr><th>Recorded UTC</th><th>Action</th><th>Actor</th><th>Workspace</th></tr></thead><tbody>${data.events.map(e=>`<tr><td>${esc(e.recorded)}</td><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.workspace??'Installation')}</td></tr>`).join('')}</tbody></table></div></section>`;
  }
  function evidenceChart(bars){
   const low=Math.min(...bars.map(b=>b.low)),high=Math.max(...bars.map(b=>b.high));
@@ -38,18 +38,19 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   return `${heading('SETUP RESEARCH','Scanner','Screen a ticker list for PAM, technical and options patterns. Results are candidates for manual review.')}
   <section class="panel content-panel">${panel('Scan inputs','Daily-bar price rules use completed sessions. Options screen uses one expiration and does not infer delta.')}<form id="scan-form" class="inset"><div class="form-grid triple">${field('symbols','Symbols (up to 24)',state.scanInput?.symbols??'SPY, QQQ','text','required maxlength="280"')}<label>Screen<select name="kind">${[['both','Price & options'],['price','PAM & technical'],['options','Options']].map(([v,n])=>`<option value="${v}" ${state.scanInput?.kind===v?'selected':''}>${n}</option>`).join('')}</select></label>${field('expiry','Options expiration (optional)',state.scanInput?.expiry,'date')}</div><details><summary>Use your own completed daily bars (one symbol)</summary><label>OHLC JSON<textarea name="bars" placeholder='[{"date":"YYYY-MM-DD","open":100,"high":105,"low":95,"close":102}]'>${esc(state.scanInput?.bars??'')}</textarea></label></details><button class="btn primary" ${state.scanning?'disabled':''}>${state.scanning?'Scanning…':'Run scan'}</button></form></section><section class="panel content-panel">${panel('Evidence','Review trend, location, earnings, IV rank and margin separately. No trade is placed by the scanner.')}<div class="inset collection-grid">${table||'<p>Run a scan to see candidates and missing data.</p>'}</div></section>`;
  }
+ let scanJob=0;
  async function runScan(b){
   if(state.scanning)return;
   const list=symbols(b.symbols);if(!list.length||list.length>24||list.some(s=>!/^[A-Z][A-Z0-9.-]{0,9}$/.test(s)))throw Error('Enter up to 24 valid symbols.');
   let bars;if(b.bars.trim()&&b.kind!=='options'){if(list.length!==1)throw Error('Uploaded bars are for one symbol at a time.');try{bars=JSON.parse(b.bars);}catch{throw Error('Daily bars must be valid JSON.');}}
   state.scanInput=b;state.scanning=true;state.scanResults=[];render();
-  const results=new Array(list.length);let cursor=0;
+  const job=++scanJob, results=new Array(list.length);let cursor=0;
   try{await Promise.all(Array.from({length:Math.min(3,list.length)},async()=>{
-   for(let i=cursor++;i<list.length;i=cursor++){
+   for(let i=cursor++;i<list.length&&job===scanJob;i=cursor++){
     try{results[i]=await api('work/scan','POST',{symbol:list[i],kind:b.kind,expiry:b.expiry,mode:state.mode,bars});}
     catch(error){results[i]={symbol:list[i],error:error.message};}
    }
-  }));state.scanResults=results;}finally{state.scanning=false;if(state.view==='scanner')render();}
+  }));if(job===scanJob)state.scanResults=results;}finally{if(job===scanJob){state.scanning=false;if(state.view==='scanner')render();}}
  }
  function guide(kind,name){
   const item=kind==='Strategy'?strategyGuide(name):null;
@@ -100,8 +101,8 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   });
  }
  async function adminAction(action,body){
-  await api(`work/admin/${action}`,'POST',body);
-  if(action==='open'||(action==='disable'||action==='reset')&&body.username===state.user.username){location.reload();return;}
+  const result=await api(`work/admin/${action}`,'POST',body);
+  if(result.token){historyJob++;scanJob++;return switchWorkspace(result.token);}
   state.admin=await api('work/admin');render();toast('Account controls updated.');
  }
  const actions={

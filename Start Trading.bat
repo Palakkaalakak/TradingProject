@@ -8,7 +8,7 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
-node.exe "tools\launch.mjs"
+node.exe "tools\launch.mjs" %*
 if errorlevel 1 (
   echo.
   echo Verdant could not start or stopped unexpectedly. See the message above.
