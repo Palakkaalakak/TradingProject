@@ -1,6 +1,6 @@
 import {Hono} from 'hono';
 import {installResearch} from './research.js';
-import {installAuth} from './auth.js';
+import {installAuth,bootstrapAllowed,validBootstrap} from './auth.js';
 import {githubConnection,installGithubSync} from './github-sync.js';
 import {marketClient,watch} from './market.js';
 import {accents,backfill,presets,sizeTrade,DAY} from '../public/engine.js';
@@ -46,7 +46,7 @@ const json=async c=>{ ok(c.req.header('content-type')?.split(';')[0]==='applicat
 app.onError((e,c)=>{if(!e.status)console.error(e);return c.json({error:e.status?e.message:'Unexpected server error.',...(e.code?{code:e.code}:{})},e.status||500);});
 const connection=githubConnection({query,fail});
 installAuth(app,{query,json,ok,fail,connection});
-installGithubSync(app,{query,json,fail,connection});
+installGithubSync(app,{query,json,fail,connection,bootstrapAllowed,validBootstrap});
 const {portfolio,archive}=installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market});
 app.get('/api/market',c=>c.json({watch}));
 app.get('/api/chain',async c=>{

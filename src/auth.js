@@ -1,4 +1,4 @@
-import {localWorkspace} from './github-sync.js';
+import {ownerServer,localWorkspace} from './github-sync.js';
 
 const encoder=new TextEncoder();
 const hex=bytes=>Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
@@ -22,6 +22,11 @@ async function matches(value,record){
  return Boolean(record&&equal(candidate,record.digest));
 }
 
+export const bootstrapAllowed=c=>Boolean(c.env.BOOTSTRAP_KEY)&&(!ownerServer(c)||localWorkspace(c));
+export async function validBootstrap(c,key){
+ return bootstrapAllowed(c)&&typeof key==='string'&&key.length<=512&&equal(await hash(key),await hash(c.env.BOOTSTRAP_KEY));
+}
+
 export function installAuth(app,{query,json,ok,fail,connection}){
  const getInstall=c=>query(c,'SELECT * FROM installation WHERE id=1').first();
  const getAccount=(c,username)=>query(c,'SELECT * FROM accounts WHERE username=?',username).first();
@@ -41,8 +46,8 @@ export function installAuth(app,{query,json,ok,fail,connection}){
    WHERE EXISTS(SELECT 1 FROM accounts WHERE id=? AND digest=? AND salt=? AND disabled=0)
    AND EXISTS(SELECT 1 FROM installation WHERE id=1)`,...session,actor,verified.digest,verified.salt)
    :workspace?query(c,`INSERT INTO sessions(hash,account,expires,workspace) SELECT ?,?,?,?
-    WHERE EXISTS(SELECT 1 FROM installation WHERE owner=? AND second_digest=?)
-    AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND disabled=0)`,...session,actor,adminConfig?.second_digest??(await getInstall(c))?.second_digest,workspace)
+    WHERE EXISTS(SELECT 1 FROM installation WHERE owner=? AND first_digest=?)
+    AND EXISTS(SELECT 1 FROM accounts WHERE id=? AND disabled=0)`,...session,actor,adminConfig?.first_digest??(await getInstall(c))?.first_digest,workspace)
    :query(c,'INSERT INTO sessions(hash,account,expires,workspace) VALUES (?,?,?,?)',...session);
   const inserted=batch.push(insert)-1;
   if(workspace)batch.push(query(c,"INSERT INTO admin_signins SELECT ?,?,?,? WHERE changes()=1",crypto.randomUUID(),actor,workspace,stamp()));
@@ -67,16 +72,16 @@ export function installAuth(app,{query,json,ok,fail,connection}){
   }
   await next();
  });
- const requireConnection=async c=>{if(localWorkspace(c))await connection.active(c);};
+ const requireConnection=async c=>{if(ownerServer(c))await connection.active(c);};
  const requireAccount=async(c,next)=>{if(!c.get('account'))throw fail('Sign in to access this workspace.',401);await requireConnection(c);await next();};
  for(const path of ['/api/market','/api/chain','/api/work/*'])app.use(path,requireAccount);
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
   let github=null;
-  if(a&&localWorkspace(c)){try{await requireConnection(c);}catch(e){if(e.status!==428)throw e;github=e.message;}}
+  if(a&&ownerServer(c)){try{await requireConnection(c);}catch(e){if(e.status!==428)throw e;github=e.message;}}
   return c.json({github,user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
-   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:localWorkspace(c)||Boolean(c.env.BOOTSTRAP_KEY),
-   localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),setupKey:!localWorkspace(c),registration:config?.registration===1});
+   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:!config&&bootstrapAllowed(c),
+   localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&bootstrapAllowed(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),registration:config?.registration===1});
  });
  app.post('/api/auth/:action',async c=>{
   const action=c.req.param('action');
@@ -88,36 +93,27 @@ export function installAuth(app,{query,json,ok,fail,connection}){
   const key=await hash(c.req.header('cf-connecting-ip')??'local'), window=Math.floor(Date.now()/900000);
   const limit=await query(c,`INSERT INTO auth_budget VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END, window=excluded.window RETURNING attempts`,key,window).first();
   if(limit.attempts>25)throw fail('Too many attempts. Try again in 15 minutes.',429);
-  if(action==='verify'){
-   ok(typeof b.challenge==='string'&&/^[a-f0-9]{64}$/.test(b.challenge),'Invalid administrative challenge.');
-   const record=await query(c,'DELETE FROM admin_challenges WHERE hash=? AND expires>? RETURNING login',await hash(b.challenge),Date.now()).first();
-   const valid=password(b.second)&&await matches(b.second,config&&{digest:config.second_digest,salt:config.second_salt});
-   if(!record||!valid)throw fail('Administrative verification failed. Start again.',401);
-   const target=await findLogin(c,usernameKey(record.login),record.login);
-   if(!target||target.disabled)throw fail('Choose an existing, enabled username.',401);
-   return issue(c,config.owner,target.id,null,config);
-  }
+  if(!['login','register','setup','admin'].includes(action))throw fail('Unknown action.',404);
   const login=loginKey(b.username), username=usernameKey(b.username);
   ok(login&&password(b.password),'Enter a username and a password of 12–128 characters.');
   if(action==='register'||action==='setup')ok(username,usernameHint);
-  if(action==='challenge'){
+  if(action==='admin'){
    if(!await matches(b.password,config&&{digest:config.first_digest,salt:config.first_salt}))throw fail('Incorrect username or password.',401);
-   const challenge=random();
-   const [,created]=await c.env.DB.batch([query(c,'DELETE FROM admin_challenges WHERE expires<=?',Date.now()),query(c,`INSERT INTO admin_challenges SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM installation WHERE owner=? AND first_digest=?)`,await hash(challenge),login,Date.now()+120_000,config.owner,config.first_digest)]);
-   if(!created.meta.changes)throw fail('Incorrect username or password.',401);
-   return c.json({challenge});
+   const target=await findLogin(c,username,login);
+   if(!target||target.disabled)throw fail('Incorrect username or password.',401);
+   return issue(c,config.owner,target.id,null,config);
   }
   if(action==='setup'){
    if(config)throw fail('Admin setup is already complete.',409);
-   if(!localWorkspace(c)&&(!c.env.BOOTSTRAP_KEY||typeof b.setupKey!=='string'||b.setupKey.length>512||!equal(await hash(b.setupKey),await hash(c.env.BOOTSTRAP_KEY))))throw fail('A valid installation key is required.',403);
-   ok(password(b.first)&&password(b.second)&&new Set([b.password,b.first,b.second]).size===3,'Choose distinct account, first admin, and second admin passwords of 12–128 characters.');
-   const id=crypto.randomUUID(),salt=random(),firstSalt=random(),secondSalt=random();
-   const [stored,first,second]=await Promise.all([digest(b.password,salt),digest(b.first,firstSalt),digest(b.second,secondSalt)]);
+   if(!await validBootstrap(c,b.setupKey))throw fail('A valid installation key is required.',403);
+   ok(password(b.adminPassword)&&b.password!==b.adminPassword,'Choose a separate admin password of 12–128 characters.');
+   const id=crypto.randomUUID(),salt=random(),adminSalt=random();
+   const [stored,adminDigest]=await Promise.all([digest(b.password,salt),digest(b.adminPassword,adminSalt)]);
    const github=localWorkspace(c)?await connection.make(c,b):null;
    const batch=[
     query(c,`INSERT INTO accounts(id,username,digest,salt,role) SELECT ?,?,?,?,'member' WHERE NOT EXISTS(SELECT 1 FROM installation)`,id,username,stored,salt),
-    query(c,'INSERT INTO installation(id,owner,first_digest,first_salt,second_digest,second_salt) SELECT 1,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM installation)',id,first,firstSalt,second,secondSalt),
-    query(c,"INSERT INTO account_events SELECT ?,?,?,?,? WHERE changes()=1",crypto.randomUUID(),id,id,'Administrative passwords set',stamp()),
+    query(c,'INSERT INTO installation(id,owner,first_digest,first_salt) SELECT 1,?,?,? WHERE NOT EXISTS(SELECT 1 FROM installation)',id,adminDigest,adminSalt),
+    query(c,"INSERT INTO account_events SELECT ?,?,?,?,? WHERE changes()=1",crypto.randomUUID(),id,id,'Administrative password set',stamp()),
    ];
    if(github)batch.push(connection.saveStatement(c,github,id));
    const results=await c.env.DB.batch(batch);

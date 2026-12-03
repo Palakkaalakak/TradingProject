@@ -1,7 +1,7 @@
 // Workspace data is never sent to GitHub unencrypted. Sessions and machine secrets are not portable.
 const tables={
  accounts:'id username digest salt role settings disabled legacy_login',
- installation:'id owner registration first_digest first_salt second_digest second_salt',
+ installation:'id owner registration first_digest first_salt',
  account_events:'id actor workspace action recorded',
  collections:'id account kind name symbols',
  trades:'id account effective recorded payload portfolio',
@@ -17,7 +17,8 @@ const encoder=new TextEncoder(), decoder=new TextDecoder('utf-8',{fatal:true});
 const aad=encoder.encode('Verdant workspace v2');
 const hexKey=/^[a-f0-9]{64}$/i, shaPattern=/^[a-f0-9]{40}$/i;
 const apiRoot='https://api.github.com';
-export const localWorkspace=c=>String(c.env.VERDANT_LOCAL_SETUP)==='1'&&['127.0.0.1','localhost','[::1]'].includes(new URL(c.req.url).hostname);
+export const ownerServer=c=>String(c.env.VERDANT_LOCAL_SETUP)==='1';
+export const localWorkspace=c=>ownerServer(c)&&['127.0.0.1','localhost','[::1]'].includes(new URL(c.req.url).hostname);
 
 function toBase64(bytes){
  let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));
@@ -125,7 +126,7 @@ export function githubConnection({query,fail}){
  return {row,make,active,saveStatement,locked};
 }
 
-export function installGithubSync(app,{query,json,fail,connection}){
+export function installGithubSync(app,{query,json,fail,connection,bootstrapAllowed,validBootstrap}){
  const sync=c=>query(c,'SELECT * FROM workspace_sync WHERE id=1').first();
  const sameOrigin=c=>{if(c.req.header('origin')!==new URL(c.req.url).origin)throw fail('Open GitHub setup from this localhost app.',403);};
  const populated=c=>query(c,'SELECT 1 FROM accounts LIMIT 1').first();
@@ -138,7 +139,7 @@ export function installGithubSync(app,{query,json,fail,connection}){
  const authorize=async(c,action)=>{
   localOnly(c);
   // Initial restore is for a blank localhost database. Once accounts exist, only its owner can transfer the data.
-  if(c.get('account')?.role==='admin'||action==='restore'&&!await populated(c))return;
+  if(c.get('account')?.role==='admin'||action==='restore'&&bootstrapAllowed(c)&&!await populated(c))return;
   throw fail('Sign in as the workspace administrator first.',403);
  };
  app.get('/api/github/status',async c=>{
@@ -163,6 +164,7 @@ export function installGithubSync(app,{query,json,fail,connection}){
   localOnly(c);sameOrigin(c);await authorize(c,action);
   const b=await json(c);
   if(typeof b.key!=='string'||!hexKey.test(b.key))throw fail('Enter the 64-character recovery key.');
+  if(!c.get('account')&&!await validBootstrap(c,b.setupKey))throw fail('A valid installation key is required.',403);
   const stored=await connection.row(c);
   const usesNewToken=action==='restore'&&!stored;
   const config=usesNewToken?await connection.make(c,b,nameOf(b.repository)):await connection.active(c);
@@ -185,7 +187,8 @@ export function installGithubSync(app,{query,json,fail,connection}){
    // Verify that subsequent saves do not accidentally change the recovery key.
    if(remote){try{await unseal(remote.content,b.key);}catch{throw fail('The recovery key does not unlock the existing GitHub backup.');}}
    if(sha&&local.saved_revision===local.revision)return c.json({ok:true,unchanged:true});
-   const data={version:2,tables:Object.fromEntries(schema.map(([table,cols],i)=>[table,rows[i].results.map(row=>cols.map(col=>row[col]))]))};
+   // Keep v2 wire format; the last two installation fields are retired.
+   const data={version:2,tables:Object.fromEntries(schema.map(([table,cols],i)=>[table,rows[i].results.map(row=>table==='installation'?[...cols.map(col=>row[col]),'','']:cols.map(col=>row[col]))]))};
    let encrypted;try{encrypted=await seal(data,b.key);}catch{throw fail('Could not encrypt the backup. The workspace may exceed the current backup size limit.',413);}
    const write=await github(path,'PUT',{branch,content:encrypted,message:'Save encrypted Verdant workspace',...(sha?{sha}:{})});
    if(write.status===409||write.status===422)throw conflict();
@@ -206,17 +209,17 @@ export function installGithubSync(app,{query,json,fail,connection}){
   const replace=b.replace===true&&!local.repository&&replaceable.results.length>0;
   if((local.repository&&local.repository!==repo)||(hasAccounts&&local.saved_revision!==local.revision&&!replace))throw conflict();
   let data;try{data=await unseal(remote.content,b.key);}catch{throw fail('The recovery key does not unlock this backup, or the backup is damaged.');}
-  if(data?.version!==2||!schema.every(([table,cols])=>Array.isArray(data.tables?.[table])&&data.tables[table].every(row=>Array.isArray(row)&&row.length===cols.length&&row.every(x=>x===null||typeof x==='string'||typeof x==='number')))||data.tables.installation.length!==1||!data.tables.installation[0].slice(3).every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))throw fail('This backup uses an unsupported workspace format.');
+  if(data?.version!==2||!schema.every(([table,cols])=>Array.isArray(data.tables?.[table])&&data.tables[table].every(row=>Array.isArray(row)&&row.length===cols.length+(table==='installation'?2:0)&&row.every(x=>x===null||typeof x==='string'||typeof x==='number')))||data.tables.installation.length!==1||!data.tables.installation[0].slice(3,5).every(v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v)))throw fail('This backup uses an unsupported workspace format.');
   if(local.remote_sha===sha)return c.json({ok:true,unchanged:true});
   const batch=[query(c,'UPDATE workspace_sync SET revision=CASE WHEN revision=? THEN revision ELSE -1 END WHERE id=1',local.revision)];
-  for(const table of ['sessions','admin_challenges','auth_budget',...Object.keys(tables).reverse()])batch.push(query(c,`DELETE FROM ${table}`));
+  for(const table of ['sessions','auth_budget',...Object.keys(tables).reverse()])batch.push(query(c,`DELETE FROM ${table}`));
   for(const [table,cols] of schema){
    const select=cols.map((_,i)=>`json_extract(value,'$[${i}]')`).join(',');
    // Pack into bounded parameters to avoid a separate D1 statement for every record.
    let buffer=[],size=0;
    const flush=()=>{if(buffer.length)batch.push(query(c,`INSERT INTO ${table} (${cols.join(',')}) SELECT ${select} FROM json_each(?)`,`[${buffer.join(',')}]`));buffer=[];size=0;};
    for(const row of data.tables[table]){
-    const text=JSON.stringify(row),length=encoder.encode(text).length+1;
+    const text=JSON.stringify(row.slice(0,cols.length)),length=encoder.encode(text).length+1;
     if(length>500_000)throw fail('The backup contains a record that is too large to restore.');
     if(size+length>500_000)flush();buffer.push(text);size+=length;
    }

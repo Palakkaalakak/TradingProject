@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-03 — One workspace and one admin password across devices
+
+- **Author:** AI coding assistant.
+- **Changes:** Windows launchers send members to the shared HTTPS URL and never fall back to a local database. Admin setup and initial restore require explicit bootstrap authorization on the owner server; regular signup always creates a member. Migration 0008 retains the first admin password, accounts, trades and backup revision; retires the second password and challenge without wiping the workspace. The updated restore can still read v2 backups.
+- **Verification:** All 31 tests, production build and `git diff --check` passed. Tests used two clients against one database and verified protected bootstrap, role separation, upgrade preservation, launcher arguments and mocked GitHub restores. Isolated Wrangler D1 applied migration 0008; Chromium showed member registration without setup controls, and signup succeeded through the preview HTTPS origin.
+- **Open:** No production endpoint, real workspace, real GitHub backup or native Windows installation was changed or tested.
+
 ## 2026-12-03 — Require a verified GitHub connection on localhost
 
 - **Author:** AI coding assistant.

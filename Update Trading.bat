@@ -28,8 +28,8 @@ git merge-base --is-ancestor HEAD FETCH_HEAD || (
 git merge --ff-only FETCH_HEAD || goto :failed
 echo.
 git log -1 --format="Updated to %%h - %%s"
-echo Opening Verdant. A GitHub connection is required in the localhost app.
-call "Start Trading.bat" --owner-server || exit /b 1
+echo Opening Verdant.
+call "Start Trading.bat" %* || exit /b 1
 exit /b 0
 
 :failed
