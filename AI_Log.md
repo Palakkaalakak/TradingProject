@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-03 — Optional GitHub token setup
+
+- **Author:** AI coding assistant.
+- **Changes:** Added an explicit `--github-setup` mode to the Windows updater. It reads a token without echoing it, verifies it against the GitHub API, and fetches `main` without saving credentials. Normal public updates and Verdant accounts remain independent of GitHub credentials.
+- **Verification:** All 26 tests, production build and `git diff --check` passed. Git resolved the temporary header only for the pinned repository URL, and a Linux pseudo-terminal smoke test verified hidden input and cancellation. Authenticated network requests were mocked in automated tests.
+- **Open:** No native Windows run or real PAT-backed fetch was performed.
+
 ## 2026-12-03 — One shared workspace owner and fresh sign-in
 
 - **Author:** AI coding assistant.

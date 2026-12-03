@@ -20,7 +20,19 @@ if defined DIRTY (
   echo This updater will not stash, overwrite, or delete your work.
   goto :failed
 )
-git fetch origin main || goto :failed
+if /i "%~1"=="--github-setup" (
+  where node.exe >nul 2>&1
+  if errorlevel 1 (
+    echo Node.js 22.12 or newer is required for GitHub token setup.
+    goto :failed
+  )
+  node.exe "tools\github-setup.mjs" || goto :failed
+) else (
+  git fetch origin main || (
+    echo If GitHub requires credentials, run "Update Trading.bat" --github-setup.
+    goto :failed
+  )
+)
 git merge-base --is-ancestor HEAD FETCH_HEAD || (
   echo Local main has commits not in origin/main. Resolve them manually before updating.
   goto :failed
