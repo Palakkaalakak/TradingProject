@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { access, readFile, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -78,8 +78,18 @@ async function openBrowser(target) {
   }
 }
 
+async function machineKey() {
+  const dir=join(root,'.wrangler'), secret=join(dir,'verdant-machine.key');
+  await mkdir(dir,{recursive:true});
+  try { await writeFile(secret,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600}); }
+  catch(error) { if(error.code!=='EEXIST')throw error; }
+  const key=(await readFile(secret,'utf8')).trim();
+  if(!/^[a-f0-9]{64}$/.test(key))throw new Error('The local Verdant machine key is invalid. Restore it or remove it and re-enter your token as administrator.');
+  return key;
+}
+
 async function serve() {
-  const child = spawn(process.execPath, [wrangler, 'pages', 'dev', 'dist', '--ip', host, '--port', String(port), '--binding', 'VERDANT_LOCAL_SETUP=1'], { cwd: root, stdio: 'inherit', env });
+  const child = spawn(process.execPath, [wrangler, 'pages', 'dev', 'dist', '--ip', host, '--port', String(port), '--binding', 'VERDANT_LOCAL_SETUP=1', '--binding', `VERDANT_MACHINE_KEY=${await machineKey()}`], { cwd: root, stdio: 'inherit', env });
   let stopped = false;
   const closing = done(child).catch(error => ({ error })).finally(() => { stopped = true; });
   let intentional = false;

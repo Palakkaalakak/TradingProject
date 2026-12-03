@@ -52,8 +52,82 @@ async function unseal(content,key){
  return JSON.parse(decoder.decode(plain));
 }
 
-export function installGithubSync(app,{query,json,fail}){
+const tokenPattern=/^(?:github_pat_|ghp_)[A-Za-z0-9_]{10,250}$/;
+const repoPattern=/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/;
+const nameOf=value=>typeof value==='string'&&repoPattern.test(value.trim())?value.trim().toLowerCase():null;
+const validToken=value=>typeof value==='string'&&tokenPattern.test(value);
+const machineAAD=encoder.encode('Verdant local GitHub token v1');
+const verifications=new Map();
+const validationTTL=60_000;
+const missing='An administrator must connect GitHub before this workspace can be used.';
+async function tokenCipher(c,token){
+ const iv=crypto.getRandomValues(new Uint8Array(12));
+ const encrypted=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:machineAAD},await keyFor(c.env.VERDANT_MACHINE_KEY),encoder.encode(token)));
+ const data=new Uint8Array(iv.length+encrypted.length);data.set(iv);data.set(encrypted,iv.length);return toBase64(data);
+}
+async function tokenPlain(c,cipher){
+ const bytes=fromBase64(cipher);
+ return decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:machineAAD},await keyFor(c.env.VERDANT_MACHINE_KEY),bytes.slice(12)));
+}
+async function githubFetch(token,path,method='GET',body){
+ return fetch(apiRoot+path,{method,redirect:'manual',signal:AbortSignal.timeout(12_000),headers:{authorization:`Bearer ${token}`,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'Verdant-Trading',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
+}
+function remember(cipher,result){
+ if(verifications.size>=16)verifications.delete(verifications.keys().next().value);
+ verifications.set(cipher,{expires:Date.now()+validationTTL,result});
+}
+export function githubConnection({query,fail}){
+ const row=c=>query(c,'SELECT repository,token_ciphertext FROM github_connection WHERE id=1').first();
+ const locked=(code,message)=>Object.assign(fail(message,428),{code});
+ async function inspect(repository,token){
+  let res;
+  try{res=await githubFetch(token,`/repos/${repository}`);}catch{throw locked('github_unavailable','GitHub is unreachable. Try again when you are online.');}
+  if(res.status===429||res.status>=500||(res.status===403&&res.headers.get('x-ratelimit-remaining')==='0'))throw locked('github_unavailable','GitHub verification is temporarily unavailable. Try again shortly.');
+  if(!res.ok)throw locked('github_required','GitHub rejected this connection. Ask the administrator to replace the token.');
+  let metadata;
+  try{metadata=await res.json();}catch{throw locked('github_unavailable','GitHub returned an invalid response. Try again shortly.');}
+  if(metadata.private!==true||metadata.full_name?.toLowerCase()!==repository||typeof metadata.default_branch!=='string'||!metadata.default_branch||metadata.default_branch.length>255)throw locked('github_required','Use a private GitHub repository initialized with a README.');
+  // Metadata access alone does not prove the token can read repository contents.
+  let contents;
+  try{contents=await githubFetch(token,`/repos/${repository}/git/ref/heads/${encodeURIComponent(metadata.default_branch)}`);}catch{throw locked('github_unavailable','GitHub is unreachable. Try again when you are online.');}
+  if(contents.status===429||contents.status>=500||(contents.status===403&&contents.headers.get('x-ratelimit-remaining')==='0'))throw locked('github_unavailable','GitHub verification is temporarily unavailable. Try again shortly.');
+  if(!contents.ok)throw locked('github_required','GitHub could not read the default branch. Check token Contents access and initialize the repository.');
+  await contents.body?.cancel();
+  return metadata.default_branch;
+ }
+ async function make(c,body,repository=nameOf(body.repository)){
+  const token=typeof body?.token==='string'?body.token.trim():null;
+  if(!repository||!validToken(token))throw fail('Enter a GitHub owner/repository and a valid personal access token.');
+  if(!hexKey.test(c.env.VERDANT_MACHINE_KEY??''))throw fail('Restart Verdant using Start Trading.bat to enable local token storage.',503);
+  const branch=await inspect(repository,token),cipher=await tokenCipher(c,token);
+  remember(cipher,{branch});
+  return {repository,cipher,token,branch};
+ }
+ async function active(c){
+  const stored=await row(c);
+  if(!stored||!hexKey.test(c.env.VERDANT_MACHINE_KEY??''))throw locked('github_required',missing);
+  const cipher=stored.token_ciphertext;let token;
+  try{token=await tokenPlain(c,cipher);}catch{throw locked('github_required','The saved GitHub token cannot be unlocked. Ask the administrator to replace it.');}
+  if(!validToken(token))throw locked('github_required',missing);
+  let check=verifications.get(cipher);
+  if(!check||check.expires<=Date.now()){
+   // Cache only settled values: Worker I/O promises are scoped to their request.
+   const result=await inspect(stored.repository,token).then(branch=>({branch}),error=>({error}));
+   remember(cipher,result);check=verifications.get(cipher);
+  }
+  const {branch,error}=check.result;
+  if(error)throw error;
+  return {repository:stored.repository,token,branch,cipher};
+ }
+ const saveStatement=(c,value,owner=null)=>query(c,`INSERT INTO github_connection(id,repository,token_ciphertext)
+  SELECT 1,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM installation WHERE owner=?))
+  ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,token_ciphertext=excluded.token_ciphertext`,value.repository,value.cipher,owner,owner);
+ return {row,make,active,saveStatement,locked};
+}
+
+export function installGithubSync(app,{query,json,fail,connection}){
  const sync=c=>query(c,'SELECT * FROM workspace_sync WHERE id=1').first();
+ const sameOrigin=c=>{if(c.req.header('origin')!==new URL(c.req.url).origin)throw fail('Open GitHub setup from this localhost app.',403);};
  const populated=c=>query(c,'SELECT 1 FROM accounts LIMIT 1').first();
  const emptyOwner=c=>query(c,`SELECT 1 AS eligible WHERE (SELECT COUNT(*) FROM accounts)=1
   AND EXISTS(SELECT 1 FROM installation WHERE id=1)
@@ -68,25 +142,35 @@ export function installGithubSync(app,{query,json,fail}){
   throw fail('Sign in as the workspace administrator first.',403);
  };
  app.get('/api/github/status',async c=>{
-  await authorize(c,'restore');const row=await sync(c);
-  return c.json({repository:row.repository,dirty:row.saved_revision!==row.revision,canReplace:!row.repository&&Boolean(await emptyOwner(c).first())});
+  await authorize(c,'restore');const [state,saved]=await Promise.all([sync(c),connection.row(c)]);
+  return c.json({repository:saved?.repository??state.repository,configured:Boolean(saved),dirty:state.saved_revision!==state.revision,canReplace:!state.repository&&Boolean(await emptyOwner(c).first())});
+ });
+ app.post('/api/github/connect',async c=>{
+  localOnly(c);sameOrigin(c);await authorize(c,'connect');
+  const body=await json(c), repository=nameOf(body.repository), state=await sync(c);
+  if(state.repository&&state.repository!==repository)throw fail('Replace the token for the existing backup repository. Changing backup repositories is not supported.',409);
+  const value=await connection.make(c,body,repository);
+  const actor=c.get('account').actor;
+  const result=await query(c,`INSERT INTO github_connection(id,repository,token_ciphertext)
+   SELECT 1,?,? WHERE EXISTS(SELECT 1 FROM installation WHERE owner=?)
+   AND EXISTS(SELECT 1 FROM workspace_sync WHERE id=1 AND (repository IS NULL OR repository=?))
+   ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,token_ciphertext=excluded.token_ciphertext`,value.repository,value.cipher,actor,repository).run();
+  if(!result.meta.changes)throw conflict();
+  return c.json({repository:value.repository,configured:true});
  });
  app.post('/api/github/:action',async c=>{
   const action=c.req.param('action');if(!['save','restore'].includes(action))throw fail('Unknown GitHub action.',404);
-  localOnly(c);
-  if(c.req.header('origin')!==new URL(c.req.url).origin)throw fail('Open GitHub setup from this localhost app.',403);
-  await authorize(c,action);
-  const b=await json(c), name=typeof b.repository==='string'?b.repository.trim():'';
-  if(!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$/.test(name)||!/^(?:github_pat_|ghp_)[A-Za-z0-9_]{10,250}$/.test(b.token??'')||!hexKey.test(b.key??''))throw fail('Enter a GitHub owner/repository, a personal access token, and the 64-character recovery key.');
-  const repo=name.toLowerCase();
+  localOnly(c);sameOrigin(c);await authorize(c,action);
+  const b=await json(c);
+  if(typeof b.key!=='string'||!hexKey.test(b.key))throw fail('Enter the 64-character recovery key.');
+  const stored=await connection.row(c);
+  const usesNewToken=action==='restore'&&!stored;
+  const config=usesNewToken?await connection.make(c,b,nameOf(b.repository)):await connection.active(c);
+  const {repository:repo,branch}=config;
   const github=async(path,method='GET',body)=>{
-   try{return await fetch(apiRoot+path,{method,redirect:'manual',signal:AbortSignal.timeout(15_000),headers:{authorization:`Bearer ${b.token}`,accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'Verdant-Trading',...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});}
+   try{return await githubFetch(config.token,path,method,body);}
    catch{throw fail('Could not contact GitHub. Try again when you are online.',502);}
   };
-  const metadata=await github(`/repos/${repo}`);
-  if(!metadata.ok)throw fail('GitHub could not open that repository. Check the name, token, and repository permissions.',400);
-  const {private:isPrivate,default_branch:branch,full_name:fullName}=await metadata.json();
-  if(isPrivate!==true||fullName?.toLowerCase()!==repo||typeof branch!=='string'||!branch||branch.length>255)throw fail('Choose your private GitHub repository, initialized with a README. The public TradingProject repo is not a backup destination.');
   const path=`/repos/${repo}/contents/${filename}`;
   const read=await github(`${path}?ref=${encodeURIComponent(branch)}`);
   if(!read.ok&&read.status!==404)throw fail('GitHub could not read the backup. Check repository Contents access.',502);
@@ -105,6 +189,7 @@ export function installGithubSync(app,{query,json,fail}){
    let encrypted;try{encrypted=await seal(data,b.key);}catch{throw fail('Could not encrypt the backup. The workspace may exceed the current backup size limit.',413);}
    const write=await github(path,'PUT',{branch,content:encrypted,message:'Save encrypted Verdant workspace',...(sha?{sha}:{})});
    if(write.status===409||write.status===422)throw conflict();
+   if(write.status===401||write.status===403){verifications.delete(config.cipher);throw connection.locked('github_required','GitHub refused to save. Replace the token with one that has Contents: Read and write.');}
    if(!write.ok)throw fail('GitHub did not save the backup. Check that the repository is initialized and the token has Contents: Read and write.',502);
    const saved=(await write.json()).content?.sha;
    if(!shaPattern.test(saved??''))throw fail('GitHub did not confirm the backup revision. Check the repository before retrying.',502);
@@ -137,6 +222,7 @@ export function installGithubSync(app,{query,json,fail}){
    }
    flush();
   }
+  if(usesNewToken)batch.push(connection.saveStatement(c,config));
   batch.push(query(c,'UPDATE workspace_sync SET repository=?,remote_sha=?,saved_revision=revision WHERE id=1',repo,sha));
   try{await c.env.DB.batch(batch);}catch{throw fail('Restore was rolled back. The workspace changed during restore or the backup data is invalid.',409);}
   return c.json({ok:true});

@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-03 — Require a verified GitHub connection on localhost
+
+- **Author:** AI coding assistant.
+- **Changes:** First-run setup and restore require a verified private GitHub connection. A server-side gate blocks local workspace access until configured; admin verification remains available for token setup and rotation. The PAT is encrypted using a launcher-generated machine key and excluded from backups and API responses. No new data reset.
+- **Verification:** All 29 tests, production build and `git diff --check` passed. Tests mock GitHub for setup, expired validation, revocation and admin rotation. Isolated Wrangler D1 applied migration 0007 and rejected missing and invalid PATs without creating an account. Chromium loaded the sign-in gate without console errors.
+- **Open:** No real private repository or native Windows run was used. Successful write access is checked during backup, not during token verification.
+
 ## 2026-12-03 — One-time workspace wipe and separate double-Enter admin access
 
 - **Author:** AI coding assistant.

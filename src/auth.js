@@ -22,7 +22,7 @@ async function matches(value,record){
  return Boolean(record&&equal(candidate,record.digest));
 }
 
-export function installAuth(app,{query,json,ok,fail}){
+export function installAuth(app,{query,json,ok,fail,connection}){
  const getInstall=c=>query(c,'SELECT * FROM installation WHERE id=1').first();
  const getAccount=(c,username)=>query(c,'SELECT * FROM accounts WHERE username=?',username).first();
  function findLogin(c,username,login){
@@ -67,11 +67,14 @@ export function installAuth(app,{query,json,ok,fail}){
   }
   await next();
  });
- const requireAccount=async(c,next)=>{if(!c.get('account'))throw fail('Sign in to access this workspace.',401);await next();};
+ const requireConnection=async c=>{if(localWorkspace(c))await connection.active(c);};
+ const requireAccount=async(c,next)=>{if(!c.get('account'))throw fail('Sign in to access this workspace.',401);await requireConnection(c);await next();};
  for(const path of ['/api/market','/api/chain','/api/work/*'])app.use(path,requireAccount);
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
-  return c.json({user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
+  let github=null;
+  if(a&&localWorkspace(c)){try{await requireConnection(c);}catch(e){if(e.status!==428)throw e;github=e.message;}}
+  return c.json({github,user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
    provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:localWorkspace(c)||Boolean(c.env.BOOTSTRAP_KEY),
    localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),setupKey:!localWorkspace(c),registration:config?.registration===1});
  });
@@ -110,21 +113,26 @@ export function installAuth(app,{query,json,ok,fail}){
    ok(password(b.first)&&password(b.second)&&new Set([b.password,b.first,b.second]).size===3,'Choose distinct account, first admin, and second admin passwords of 12–128 characters.');
    const id=crypto.randomUUID(),salt=random(),firstSalt=random(),secondSalt=random();
    const [stored,first,second]=await Promise.all([digest(b.password,salt),digest(b.first,firstSalt),digest(b.second,secondSalt)]);
-   const results=await c.env.DB.batch([
+   const github=localWorkspace(c)?await connection.make(c,b):null;
+   const batch=[
     query(c,`INSERT INTO accounts(id,username,digest,salt,role) SELECT ?,?,?,?,'member' WHERE NOT EXISTS(SELECT 1 FROM installation)`,id,username,stored,salt),
     query(c,'INSERT INTO installation(id,owner,first_digest,first_salt,second_digest,second_salt) SELECT 1,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM installation)',id,first,firstSalt,second,secondSalt),
     query(c,"INSERT INTO account_events SELECT ?,?,?,?,? WHERE changes()=1",crypto.randomUUID(),id,id,'Administrative passwords set',stamp()),
-   ]);
+   ];
+   if(github)batch.push(connection.saveStatement(c,github,id));
+   const results=await c.env.DB.batch(batch);
    if(!results[1].meta.changes)throw fail('Admin setup is already complete.',409);
    return c.json({ok:true});
   }
   const existing=action==='login'?await findLogin(c,username,login):null;
   if(action==='login'){
    if(!config||!await matches(b.password,existing)||existing.disabled)throw fail('Incorrect username or password.',401);
+   await requireConnection(c);
    return issue(c,existing.id,null,existing);
   }
   if(action==='register'){
    if(!config?.registration)throw fail('New registrations are closed.',403);
+   await requireConnection(c);
    const id=crypto.randomUUID(),salt=random();
    const result=await query(c,`INSERT OR IGNORE INTO accounts(id,username,digest,salt,role)
      SELECT ?,?,?,?,'member' WHERE EXISTS(SELECT 1 FROM installation WHERE id=1 AND registration=1)`,id,username,await digest(b.password,salt),salt).run();

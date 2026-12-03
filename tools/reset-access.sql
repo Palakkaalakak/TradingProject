@@ -3,6 +3,7 @@ DELETE FROM admin_challenges;
 DELETE FROM admin_signins;
 DELETE FROM sessions;
 DELETE FROM auth_budget;
+DELETE FROM github_connection;
 DELETE FROM snapshot_chunks;
 DELETE FROM chain_snapshots;
 DELETE FROM plans;

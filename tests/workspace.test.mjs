@@ -8,18 +8,18 @@ const migrate=(sql,file)=>sql.exec(readFileSync(new URL(`../migrations/${file}`,
 function database({legacy=false}={}){
  const sql=new DatabaseSync(':memory:');
  for(const file of ['0001_initial.sql','0002_workspace.sql'])migrate(sql,file);
- if(!legacy)for(const file of ['0003_usernames.sql','0004_owner_password.sql','0005_github_sync.sql','0006_dual_admin_fresh_start.sql'])migrate(sql,file);
+ if(!legacy)for(const file of ['0003_usernames.sql','0004_owner_password.sql','0005_github_sync.sql','0006_dual_admin_fresh_start.sql','0007_github_connection.sql'])migrate(sql,file);
  return {sql,prepare(text){const stmt=sql.prepare(text);return {bind(...args){return {first:()=>stmt.get(...args)||null,all:()=>({results:stmt.all(...args)}),run:()=>({meta:stmt.run(...args)}),batch:()=>/^SELECT /i.test(text)?{results:stmt.all(...args)}:{meta:stmt.run(...args)}};}};},batch(stmts){sql.exec('BEGIN');try{const results=stmts.map(s=>s.batch());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
 }
 const owner={username:'owner',password:'owner normal passphrase',first:'installation first passphrase',second:'installation second passphrase',setupKey:'installation key for tests'};
 const tokenOf=async r=>(await r.json()).token;
 function fixture(overrides={}){
- const {base='https://test.example',...bindings}=overrides;
+ const {base='https://test.example',setupConnection={},...bindings}=overrides;
  const env={DB:database(),BOOTSTRAP_KEY:owner.setupKey,...bindings};
  const request=(path,{method='GET',data,token,origin}={})=>app.request(base+'/api/'+path,{method,headers:{...(data?{'Content-Type':'application/json'}:{}),...(token?{Authorization:`Bearer ${token}`}:{}),...(origin?{Origin:origin}:{})},body:data?JSON.stringify(data):undefined},env);
  const post=(path,data,token)=>request(path,{method:'POST',data,token});
  const register=username=>post('auth/register',{username,password:'passphrase of length'});
- const setup=async()=>{const r=await post('auth/setup',owner);assert.equal(r.status,200,await r.clone().text());return r;};
+ const setup=async()=>{const r=await post('auth/setup',{...owner,...setupConnection});assert.equal(r.status,200,await r.clone().text());return r;};
  const adminLogin=async(username=owner.username,keys=owner)=>{
   const start=await post('auth/challenge',{username,password:keys.first});assert.equal(start.status,200,await start.clone().text());
   const {challenge}=await start.json();
@@ -246,15 +246,19 @@ test('collections isolate portfolios, and archived chains retain contracts, orig
 
 function githubFixture(t,{isPrivate=true}={}){
  let file=null, puts=0, beforeWrite=null;
+ const revoked=new Set();
  const repo='operator/private-workspace';
  const credentials={repository:repo,token:'github_pat_'+'x'.repeat(30),key:'9da2869a5a62d2c7056ab7ca21a438b4234e9cd39b7a980109d00abe4adc5230'};
  const base='http://127.0.0.1:3000';
- const machine=()=>fixture({base,VERDANT_LOCAL_SETUP:'1'});
+ const machine=()=>fixture({base,VERDANT_LOCAL_SETUP:'1',VERDANT_MACHINE_KEY:'a'.repeat(64),setupConnection:credentials});
  t.mock.method(globalThis,'fetch',async (url,options)=>{
   const {origin,pathname}=new URL(url);
-  assert.equal(origin,'https://api.github.com');assert.equal(options.headers.authorization,`Bearer ${credentials.token}`);
+  assert.equal(origin,'https://api.github.com');
+  const token=options.headers.authorization.slice('Bearer '.length);
+  if(revoked.has(token)||!/^github_pat_[xy]{30}$/.test(token))return new Response(null,{status:401});
   assert.equal(options.redirect,'manual');
   if(pathname===`/repos/${repo}`)return Response.json({full_name:repo,private:isPrivate,default_branch:'main'});
+  if(pathname===`/repos/${repo}/git/ref/heads/main`)return Response.json({ref:'refs/heads/main'});
   assert.equal(pathname,`/repos/${repo}/contents/verdant-workspace.v2.enc`);
   if(options.method==='GET')return file?Response.json(file):new Response(null,{status:404});
   assert.equal(options.method,'PUT');
@@ -266,7 +270,7 @@ function githubFixture(t,{isPrivate=true}={}){
   return Response.json({content:{sha:file.sha}},{status:201});
  });
  const interact=(f,action,token,data=credentials)=>f.request(`github/${action}`,{method:'POST',origin:base,data,token});
- return {machine,interact,credentials,file:()=>file,puts:()=>puts,onWrite:fn=>{beforeWrite=fn;}};
+ return {machine,interact,credentials,revoked,file:()=>file,puts:()=>puts,onWrite:fn=>{beforeWrite=fn;}};
 }
 
 test('GitHub restores one owner, member credentials and trades onto another localhost database, never sessions',async t=>{
@@ -320,8 +324,8 @@ test('GitHub save detects stale remote versions and restore will not replace loc
 
 test('GitHub backups reject public destinations and remote hosts',async t=>{
  const {machine,interact,credentials,puts}=githubFixture(t,{isPrivate:false});
- const local=machine();await local.setup();const admin=await local.adminLogin();
- assert.equal((await interact(local,'save',admin)).status,400);
+ const local=machine();
+ const refused=await local.post('auth/setup',{...owner,...credentials});assert.equal(refused.status,428);
  assert.equal(puts(),0);
  const hosted=fixture({VERDANT_LOCAL_SETUP:'1'});await hosted.setup();const hostedAdmin=await hosted.adminLogin();
  assert.equal((await hosted.request('github/save',{method:'POST',origin:'https://test.example',token:hostedAdmin,data:credentials})).status,404);
@@ -333,14 +337,48 @@ test('a separately initialized PC can replace only its empty, unlinked workspace
  await original.setup();const admin=await original.adminLogin();
  assert.equal((await interact(original,'save',admin)).status,200);
  const separate={...owner,username:'different-admin',password:'different owner password'};
- assert.equal((await other.post('auth/setup',separate)).status,200);const localAdmin=await other.adminLogin(separate.username,separate);
+ assert.equal((await other.post('auth/setup',{...separate,...credentials})).status,200);const localAdmin=await other.adminLogin(separate.username,separate);
  assert.equal((await (await other.request('github/status',{token:localAdmin})).json()).canReplace,true);
  assert.equal((await interact(other,'restore',localAdmin)).status,409);
  const trade=await other.post('work/trades',payload,localAdmin);
  assert.equal(trade.status,201);
  assert.equal((await interact(other,'restore',localAdmin,{...credentials,replace:true})).status,409);
- const empty=machine();assert.equal((await empty.post('auth/setup',separate)).status,200);const emptyAdmin=await empty.adminLogin(separate.username,separate);
+ const empty=machine();assert.equal((await empty.post('auth/setup',{...separate,...credentials})).status,200);const emptyAdmin=await empty.adminLogin(separate.username,separate);
  assert.equal((await interact(empty,'restore',emptyAdmin,{...credentials,replace:true})).status,200);
  assert.equal((await empty.post('auth/login',separate)).status,401);
  assert.equal((await empty.post('auth/login',owner)).status,200);
+});
+
+test('localhost blocks use without a verified token and only the admin can recover or rotate it',async t=>{
+ const {machine,interact,credentials,revoked}=githubFixture(t);
+ const local=machine();
+ assert.equal((await local.post('auth/setup',owner)).status,400);
+ assert.equal((await local.post('auth/setup',{...owner,...credentials,token:'github_pat_'+'z'.repeat(30)})).status,428);
+ assert.equal(local.env.DB.sql.prepare('SELECT count(*) n FROM accounts').get().n,0);
+ await local.setup();
+ const normal=await tokenOf(await local.post('auth/login',owner));
+ const admin=await local.adminLogin();
+ const stored=()=>local.env.DB.sql.prepare('SELECT token_ciphertext FROM github_connection').get()?.token_ciphertext;
+ assert.ok(stored()&&!stored().includes(credentials.token));
+ assert.equal((await interact(local,'connect',normal)).status,403);
+ assert.equal((await local.post('github/connect',credentials,admin)).status,403);
+ local.env.DB.sql.exec('DELETE FROM github_connection');
+ const denied=await local.request('work/trades',{token:normal});
+ assert.equal(denied.status,428);assert.equal((await denied.json()).code,'github_required');
+ assert.equal((await local.post('auth/login',owner)).status,428);
+ assert.equal((await local.register('blocked')).status,428);
+ const recovery=await local.adminLogin();
+ assert.equal((await interact(local,'connect',recovery)).status,200);
+ const previous=stored();
+ assert.equal((await interact(local,'connect',recovery,{...credentials,token:'github_pat_'+'z'.repeat(30)})).status,428);
+ assert.equal(stored(),previous);
+ revoked.add(credentials.token);
+ t.mock.timers.enable({apis:['Date'],now:Date.now()+61_000});
+ assert.equal((await local.request('market',{token:normal})).status,428);
+ const nextToken='github_pat_'+'y'.repeat(30);
+ const rotated=await interact(local,'connect',recovery,{...credentials,token:nextToken});
+ assert.equal(rotated.status,200);assert.equal((await rotated.text()).includes(nextToken),false);
+ assert.notEqual(stored(),previous);assert.equal(stored().includes(nextToken),false);
+ assert.equal((await local.request('market',{token:normal})).status,200);
+ assert.equal((await local.post('auth/login',owner)).status,200);
 });
