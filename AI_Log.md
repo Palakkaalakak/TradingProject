@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-08 — Localhost reset, keyboard-only administration, and keyless GitHub sync
+
+- **Author:** AI coding assistant.
+- **Changes:** Keeps the existing localhost launcher; removes the public admin button and restores the target-bound two-password challenge using the VMI flow as reference. Migration 0009 resets local accounts, sessions, GitHub configuration and dependent paper records once. The admin's private GitHub token belongs to the installation and works for all member accounts. Successful app writes publish automatically and sign-in pulls before verifying credentials. Secondary PCs are provisioned by an administrator; no recovery-key form or legacy backup import remains. The new compressed state file uses private GitHub access rather than a separate encryption key, and excludes token/session material and plaintext passwords.
+- **Verification:** `npm test`, `npm run build`, and `git diff --check`; isolated DB tests cover the one-time reset, one-use and expired challenges, member access, shared-token sync between PCs, token rotation, and SHA conflicts using mocked GitHub. Local Wrangler D1 applied all migrations; Chromium checked the private keyboard flow and verified that the member forms expose neither an admin button nor GitHub/recovery fields.
+- **Open:** Native Windows and a real private GitHub token/repository were not used. No user-owned GitHub backup file or PC was modified by testing.
+
 ## 2026-12-08 — Default to localhost and use GitHub for transfers
 
 - **Author:** AI coding assistant.

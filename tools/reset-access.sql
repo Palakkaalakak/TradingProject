@@ -1,5 +1,6 @@
 -- Destructive local factory reset. Use only with the server stopped.
 DELETE FROM admin_signins;
+DELETE FROM admin_challenges;
 DELETE FROM sessions;
 DELETE FROM auth_budget;
 DELETE FROM github_connection;

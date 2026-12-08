@@ -4,18 +4,19 @@ import {spawnSync} from 'node:child_process';
 import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 import app from '../src/index.js';
 const payload={symbol:'SPY',type:'Stock',strategy:'Long Stock',qty:10,fee:1,entries:[{kind:'PAM',name:'User setup'},{kind:'Technical',name:'Breakout'}],legs:[{right:'S',qty:1,multiplier:1,premium:100}]};
 const migrate=(sql,file)=>sql.exec(readFileSync(new URL(`../migrations/${file}`,import.meta.url),'utf8'));
-function database({legacy=false,dualAdmin=false}={}){
+function database({legacy=false,beforeReset=false}={}){
  const sql=new DatabaseSync(':memory:');
  for(const file of ['0001_initial.sql','0002_workspace.sql'])migrate(sql,file);
  if(!legacy)for(const file of ['0003_usernames.sql','0004_owner_password.sql','0005_github_sync.sql','0006_dual_admin_fresh_start.sql','0007_github_connection.sql'])migrate(sql,file);
- if(!legacy&&!dualAdmin)migrate(sql,'0008_single_admin_password.sql');
+ if(!legacy){migrate(sql,'0008_single_admin_password.sql');if(!beforeReset)migrate(sql,'0009_local_account_reset.sql');}
  return {sql,prepare(text){const stmt=sql.prepare(text);return {bind(...args){return {first:()=>stmt.get(...args)||null,all:()=>({results:stmt.all(...args)}),run:()=>({meta:stmt.run(...args)}),batch:()=>/^SELECT /i.test(text)?{results:stmt.all(...args)}:{meta:stmt.run(...args)}};}};},batch(stmts){sql.exec('BEGIN');try{const results=stmts.map(s=>s.batch());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
 }
-const owner={username:'owner',password:'owner normal passphrase',adminPassword:'installation first passphrase',setupKey:'installation key for tests'};
+const owner={username:'owner',password:'owner normal passphrase',first:'installation first passphrase',second:'installation second passphrase',setupKey:'installation key for tests'};
 const tokenOf=async r=>(await r.json()).token;
 function fixture(overrides={}){
  const {base='https://test.example',setupConnection={},...bindings}=overrides;
@@ -25,7 +26,10 @@ function fixture(overrides={}){
  const register=username=>post('auth/register',{username,password:'passphrase of length'});
  const setup=async()=>{const r=await post('auth/setup',{...owner,...setupConnection});assert.equal(r.status,200,await r.clone().text());return r;};
  const adminLogin=async(username=owner.username,keys=owner)=>{
-  const response=await post('auth/admin',{username,password:keys.adminPassword});
+  const first=await post('auth/challenge',{username,password:keys.first});
+  assert.equal(first.status,200,await first.clone().text());
+  const {challenge}=await first.json();
+  const response=await post('auth/verify',{challenge,password:keys.second});
   assert.equal(response.status,200,await response.clone().text());
   return tokenOf(response);
  };
@@ -150,7 +154,7 @@ test('clients share one installation and public signup only creates a member',as
  const client=fixture({...bindings,base:'https://workspace.example'}), another=fixture({...bindings,base:'https://workspace.example'});
  const status=async f=>(await f.request('session')).json();
  assert.equal((await status(client)).setupAllowed,false);
- assert.equal((await status(client)).restoreAllowed,false);
+ assert.equal((await status(client)).joinAllowed,false);
  assert.equal((await client.post('auth/setup',{...owner,...credentials})).status,403);
  const withoutSetup=fixture({...bindings,base:'http://127.0.0.1:3000',BOOTSTRAP_KEY:undefined});
  assert.equal((await status(withoutSetup)).setupAllowed,false);
@@ -165,33 +169,45 @@ test('clients share one installation and public signup only creates a member',as
  assert.equal((await (await client.request('session',{token:member})).json()).user.role,'member');
  assert.equal((await client.request('work/admin',{token:member})).status,403);
  assert.equal((await another.post('auth/login',{username:'target',password:'normal user passphrase'})).status,200);
- assert.equal((await another.post('auth/login',{username:'target',password:owner.adminPassword})).status,401);
- assert.equal((await another.post('auth/admin',{username:'target',password:'normal user passphrase'})).status,401);
- assert.equal((await another.post('auth/admin',{username:'missing',password:owner.adminPassword})).status,401);
+ assert.equal((await another.post('auth/login',{username:'target',password:owner.first})).status,401);
+ assert.equal((await another.post('auth/challenge',{username:'target',password:'normal user passphrase'})).status,401);
+ assert.equal((await another.post('auth/challenge',{username:'missing',password:owner.first})).status,401);
  const admin=await another.adminLogin('TARGET');
  const {user}=await (await another.request('session',{token:admin})).json();
  assert.deepEqual([user.role,user.username,user.actor],['admin','target','owner']);
  assert.equal(host.env.DB.sql.prepare('SELECT count(*) n FROM installation').get().n,1);
 });
 
-test('the upgrade keeps the existing admin password, accounts, trades and backup revision',async()=>{
- const seeded=fixture();await seeded.setup();
- const DB=database({dualAdmin:true}), {request,post,adminLogin}=fixture({DB,BOOTSTRAP_KEY:undefined});
- const account=seeded.env.DB.sql.prepare('SELECT id,username,digest,salt FROM accounts').get();
- const credential=seeded.env.DB.sql.prepare('SELECT first_digest,first_salt FROM installation').get();
- DB.sql.prepare("INSERT INTO accounts(id,username,digest,salt,role) VALUES (?,?,?,?,'member')").run(...Object.values(account));
- DB.sql.prepare('INSERT INTO installation(id,owner,first_digest,first_salt,second_digest,second_salt) VALUES (1,?,?,?,?,?)').run(account.id,...Object.values(credential),'old digest','old salt');
- const stamp=new Date().toISOString();
- DB.sql.prepare('INSERT INTO trades(id,account,effective,recorded,payload) VALUES (?,?,?,?,?)').run('retained',account.id,stamp,stamp,JSON.stringify(payload));
- DB.sql.exec('UPDATE workspace_sync SET saved_revision=revision');
- migrate(DB.sql,'0008_single_admin_password.sql');
- assert.equal(DB.sql.prepare('SELECT revision=saved_revision AS clean FROM workspace_sync').get().clean,1);
- assert.equal((await (await request('session')).json()).setup,false);
- assert.equal((await post('auth/admin',{username:owner.username,password:'installation second passphrase'})).status,401);
- assert.equal((await post('auth/verify',{})).status,404);
- const admin=await adminLogin();
- const {trades}=await (await request('work/trades',{token:admin})).json();
- assert.equal(trades[0].id,'retained');
+test('the new migration wipes previous accounts and sessions once and supports a fresh setup',async()=>{
+ const DB=database({beforeReset:true});
+ const {request,post,adminLogin}=fixture({DB});
+ DB.sql.exec(`INSERT INTO accounts(id,username,digest,salt,role) VALUES ('old','old','old','old','member');
+  INSERT INTO installation(id,owner,first_digest,first_salt) VALUES (1,'old','old','old');
+  INSERT INTO sessions(hash,account,expires) VALUES ('old','old',9999999999999);
+  INSERT INTO github_connection(id,repository,token_ciphertext) VALUES (1,'old/repo','old');`);
+ migrate(DB.sql,'0009_local_account_reset.sql');
+ for(const table of ['accounts','installation','sessions','github_connection','admin_challenges'])assert.equal(DB.sql.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,0);
+ assert.deepEqual(DB.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+ assert.equal((await (await request('session')).json()).setup,true);
+ assert.equal((await post('auth/setup',owner)).status,200);
+ assert.ok(await adminLogin());
+});
+
+test('admin requires both passwords, with challenges bound to the target and burned on failure or success',async()=>{
+ const {request,post,setup,register,env}=fixture();await setup();await register('target');
+ const challenge=async(username='target')=>{
+  const response=await post('auth/challenge',{username,password:owner.first});assert.equal(response.status,200);
+  const body=await response.json();assert.equal(body.token,undefined);return body.challenge;
+ };
+ const verify=(challenge,password=owner.second)=>post('auth/verify',{challenge,password,username:'ignored'});
+ assert.equal((await post('auth/login',{username:'owner',password:owner.first})).status,401);
+ assert.equal((await post('auth/admin',{username:'owner',password:owner.first})).status,404);
+ assert.equal((await post('auth/challenge',{password:owner.second})).status,401);
+ const failed=await challenge();assert.equal((await verify(failed,owner.first)).status,401);assert.equal((await verify(failed)).status,401);
+ const expired=await challenge();env.DB.sql.exec('UPDATE admin_challenges SET expires=0');assert.equal((await verify(expired)).status,401);
+ const valid=await challenge();const token=await tokenOf(await verify(valid));assert.ok(token);assert.equal((await verify(valid)).status,401);
+ const {user}=await (await request('session',{token})).json();assert.deepEqual([user.role,user.username],['admin','target']);
+ const ownToken=await tokenOf(await verify(await challenge('')));assert.equal((await (await request('session',{token:ownToken})).json()).user.username,'owner');
 });
 
 test('startup defaults to localhost even with a stale shared URL environment setting', {timeout:8000}, async t=>{
@@ -236,6 +252,7 @@ test('migration wipes a populated old workspace, detaches GitHub and returns to 
  assert.deepEqual({...DB.sql.prepare('SELECT repository,remote_sha,saved_revision FROM workspace_sync').get()},{repository:null,remote_sha:null,saved_revision:null});
  migrate(DB.sql,'0007_github_connection.sql');
  migrate(DB.sql,'0008_single_admin_password.sql');
+ migrate(DB.sql,'0009_local_account_reset.sql');
  assert.equal((await (await request('session')).json()).setup,true);
  assert.equal((await post('auth/setup',owner)).status,200);
 });
@@ -293,10 +310,10 @@ test('collections isolate portfolios, and archived chains retain contracts, orig
 });
 
 function githubFixture(t,{isPrivate=true}={}){
- let file=null, puts=0, beforeWrite=null;
+ let file=null, puts=0, rejectWrites=false;
  const revoked=new Set();
  const repo='operator/private-workspace';
- const credentials={repository:repo,token:'github_pat_'+'x'.repeat(30),key:'9da2869a5a62d2c7056ab7ca21a438b4234e9cd39b7a980109d00abe4adc5230'};
+ const credentials={repository:repo,token:'github_pat_'+'x'.repeat(30)};
  const base='http://127.0.0.1:3000';
  const machine=()=>fixture({base,VERDANT_LOCAL_SETUP:'1',VERDANT_MACHINE_KEY:'a'.repeat(64),setupConnection:credentials});
  t.mock.method(globalThis,'fetch',async (url,options)=>{
@@ -307,151 +324,83 @@ function githubFixture(t,{isPrivate=true}={}){
   assert.equal(options.redirect,'manual');
   if(pathname===`/repos/${repo}`)return Response.json({full_name:repo,private:isPrivate,default_branch:'main'});
   if(pathname===`/repos/${repo}/git/ref/heads/main`)return Response.json({ref:'refs/heads/main'});
-  assert.equal(pathname,`/repos/${repo}/contents/verdant-workspace.v2.enc`);
+  assert.equal(pathname,`/repos/${repo}/contents/verdant-workspace.v3.json.gz`);
   if(options.method==='GET')return file?Response.json(file):new Response(null,{status:404});
   assert.equal(options.method,'PUT');
   const body=JSON.parse(options.body);
   assert.deepEqual(body.sha,file?.sha);assert.equal(body.branch,'main');
-  if(beforeWrite)await beforeWrite();
+  if(rejectWrites)return new Response(null,{status:503});
   puts++;
   file={type:'file',encoding:'base64',sha:puts.toString(16).padStart(40,'0'),content:body.content};
   return Response.json({content:{sha:file.sha}},{status:201});
  });
  const interact=(f,action,token,data={...credentials,setupKey:owner.setupKey})=>f.request(`github/${action}`,{method:'POST',origin:base,data,token});
- return {machine,interact,credentials,revoked,file:()=>file,puts:()=>puts,onWrite:fn=>{beforeWrite=fn;}};
+ return {machine,interact,credentials,revoked,file:()=>file,puts:()=>puts,rejectWrites:value=>{rejectWrites=value;}};
 }
 
-test('GitHub restores one owner, member credentials and trades onto another localhost database, never sessions',async t=>{
- const {machine,interact,file,puts,credentials}=githubFixture(t);
- const original=machine(), otherPC=machine();
- assert.equal((await (await otherPC.request('session')).json()).restoreAllowed,true);
- await original.setup();const admin=await original.adminLogin(), member=await tokenOf(await original.register('restored-member'));
- const opened=await original.post('work/trades',{...payload,notes:'Private restore test'},member);
- assert.equal(opened.status,201);const {id}=await opened.json();
- assert.equal((await original.post(`work/trades/${id}/close`,{value:112,fee:2},member)).status,200);
- assert.equal((await interact(original,'save',member)).status,403);
- assert.equal((await original.post('github/save',credentials,admin)).status,403,'origin is required');
- assert.equal((await interact(original,'save',admin)).status,200);
- assert.equal((await interact(otherPC,'restore',undefined,credentials)).status,403);
- const encrypted=Buffer.from(file().content,'base64');
- assert.equal(encrypted[0],2);assert.doesNotMatch(encrypted.toString('utf8'),/Private restore test|restored-member|passphrase/);
- assert.equal((await interact(otherPC,'restore',undefined,{...credentials,setupKey:owner.setupKey,key:'0'.repeat(64)})).status,400);
- assert.equal((await interact(otherPC,'restore')).status,200);
- assert.equal((await otherPC.request('work/trades',{token:member})).status,401);
- assert.equal((await otherPC.request('work/admin',{token:admin})).status,401);
- assert.equal((await otherPC.post('auth/setup',owner)).status,409);
- assert.equal((await interact(otherPC,'restore')).status,403);
- const remoteMember=await tokenOf(await otherPC.post('auth/login',{username:'restored-member',password:'passphrase of length'}));
- const remoteAdmin=await otherPC.adminLogin();
- assert.equal((await otherPC.request('work/admin',{token:remoteMember})).status,403);
- assert.equal((await otherPC.request('work/admin',{token:remoteAdmin})).status,200);
- const [trade]=(await (await otherPC.request('work/trades',{token:remoteMember})).json()).trades;
- assert.equal(trade.id,id);assert.equal(trade.exit.value,112);assert.equal(trade.notes,'Private restore test');
- assert.equal((await (await interact(otherPC,'save',remoteAdmin)).json()).unchanged,true);
- assert.equal(puts(),1);
- assert.deepEqual(otherPC.env.DB.sql.prepare('PRAGMA foreign_key_check').all(),[]);
+test('one admin-issued token syncs signup and trades across PCs, and members never supply it',async t=>{
+ const {machine,interact,file,credentials}=githubFixture(t);
+ const first=machine(),second=machine();
+ await first.setup();
+ assert.equal((await interact(second,'join',undefined,credentials)).status,403);
+ assert.equal((await second.post('github/join',{...credentials,setupKey:owner.setupKey})).status,403);
+ assert.equal((await second.post('auth/setup',{...owner,...credentials})).status,409);
+ assert.equal((await interact(second,'join')).status,200);
+ assert.equal((await interact(second,'join')).status,409);
+ const signup=await first.register('portable');assert.equal(signup.status,200);assert.equal(signup.headers.get('X-Verdant-Sync'),null);
+ const sourceToken=await tokenOf(signup);
+ assert.equal((await first.post('work/trades',{...payload,notes:'Synced trade'},sourceToken)).status,201);
+ assert.equal((await second.request('work/trades',{token:sourceToken})).status,401);
+ const login=await second.post('auth/login',{username:'portable',password:'passphrase of length'});assert.equal(login.status,200);
+ const member=await tokenOf(login);
+ assert.equal((await second.request('github/status',{token:member})).status,403);
+ assert.equal((await interact(second,'connect',member)).status,403);
+ assert.equal((await interact(second,'sync',member)).status,403);
+ const {trades}=await (await second.request('work/trades',{token:member})).json();assert.equal(trades[0].notes,'Synced trade');
+ const raw=gunzipSync(Buffer.from(file().content,'base64')).toString();
+ assert.equal(JSON.parse(raw).version,3);
+ for(const secret of [credentials.token,sourceToken,owner.first,owner.second,owner.password])assert.ok(!raw.includes(secret));
+ assert.equal((await second.request('work/admin',{token:await second.adminLogin()})).status,200);
 });
 
-test('a new shared host imports existing accounts and trades without storing the GitHub token',async t=>{
- const {machine,interact,credentials}=githubFixture(t);
- const old=machine();await old.setup();const admin=await old.adminLogin();
- const oldMember=await tokenOf(await old.register('portable'));
- assert.equal((await old.post('work/trades',payload,oldMember)).status,201);
- assert.equal((await interact(old,'save',admin)).status,200);
- const hosted=fixture(), afterImport=fixture({DB:hosted.env.DB,BOOTSTRAP_KEY:undefined});
- const restore=(f,setupKey,origin='https://test.example')=>f.request('github/restore',{method:'POST',origin,data:{...credentials,setupKey}});
- assert.equal((await (await hosted.request('session')).json()).restoreAllowed,true);
- assert.equal((await restore(afterImport,owner.setupKey)).status,404);
- assert.equal((await restore(hosted,'wrong key')).status,403);
- assert.equal((await restore(hosted,owner.setupKey,'https://other.example')).status,403);
- assert.equal((await restore(hosted,owner.setupKey)).status,200);
- assert.equal((await (await hosted.request('session')).json()).restoreAllowed,false);
- assert.equal((await restore(hosted,owner.setupKey)).status,404);
- assert.equal(hosted.env.DB.sql.prepare('SELECT COUNT(*) n FROM github_connection').get().n,0);
- assert.equal((await afterImport.request('work/trades',{token:oldMember})).status,401);
- const login=await afterImport.post('auth/login',{username:'portable',password:'passphrase of length'});
- assert.equal(login.status,200);
- const {trades}=await (await afterImport.request('work/trades',{token:await tokenOf(login)})).json();
- assert.equal(trades.length,1);
- assert.equal((await hosted.request('work/admin',{token:await hosted.adminLogin()})).status,200);
+test('concurrent PC changes and failed uploads do not overwrite newer remote data or discard local edits',async t=>{
+ const {machine,interact,puts,rejectWrites}=githubFixture(t);
+ const first=machine(),second=machine();await first.setup();
+ const old=await tokenOf(await first.register('member'));
+ assert.equal((await interact(second,'join')).status,200);
+ const other=await tokenOf(await second.post('auth/login',{username:'member',password:'passphrase of length'}));
+ rejectWrites(true);
+ const pending=await first.post('work/trades',{...payload,notes:'Pending local trade'},old);assert.equal(pending.status,201);assert.equal(pending.headers.get('X-Verdant-Sync'),'pending');
+ rejectWrites(false);
+ assert.equal((await second.post('work/trades',{...payload,notes:'New on GitHub'},other)).status,201);
+ const before=puts();const admin=await first.adminLogin();
+ assert.equal((await interact(first,'sync',admin)).status,409);assert.equal(puts(),before);
+ assert.equal((await first.post('auth/login',{username:'member',password:'passphrase of length'})).status,409);
+ const local=await (await first.request('work/trades',{token:old})).json();assert.equal(local.trades[0].notes,'Pending local trade');
 });
 
-test('GitHub save detects stale remote versions and restore will not replace local edits',async t=>{
- const {machine,interact,puts,onWrite}=githubFixture(t);
- const first=machine(), second=machine();
- await first.setup();const admin=await first.adminLogin();
- assert.equal((await interact(first,'save',admin)).status,200);
- assert.equal((await interact(second,'restore')).status,200);
- const secondAdmin=await second.adminLogin();
- await tokenOf(await first.register('early-member'));
- onWrite(async()=>{await tokenOf(await first.register('during-save'));});
- const concurrent=await interact(first,'save',admin);
- assert.equal(concurrent.status,200);assert.equal((await concurrent.json()).dirty,true);
- onWrite(null);
- assert.equal((await interact(second,'save',secondAdmin)).status,409);
- assert.equal((await interact(second,'restore',secondAdmin)).status,200);
- assert.equal((await interact(first,'restore',admin)).status,409);
- assert.equal((await interact(first,'save',admin)).status,200);
- assert.equal(puts(),3);
-});
-
-test('GitHub backups reject public destinations and remote hosts',async t=>{
+test('sync never writes to public repositories or accepts hosted credentials',async t=>{
  const {machine,interact,credentials,puts}=githubFixture(t,{isPrivate:false});
- const local=machine();
- const refused=await local.post('auth/setup',{...owner,...credentials});assert.equal(refused.status,428);
- assert.equal(puts(),0);
- const hosted=fixture();await hosted.setup();const hostedAdmin=await hosted.adminLogin();
- assert.equal((await hosted.request('github/save',{method:'POST',origin:'https://test.example',token:hostedAdmin,data:credentials})).status,404);
+ const local=machine();assert.equal((await local.post('auth/setup',{...owner,...credentials})).status,428);assert.equal(puts(),0);
+ const hosted=fixture();assert.equal((await hosted.request('github/join',{method:'POST',origin:'https://test.example',data:{...credentials,setupKey:owner.setupKey}})).status,404);
 });
 
-test('a separately initialized PC can replace only its empty, unlinked workspace with explicit confirmation',async t=>{
- const {machine,interact,credentials}=githubFixture(t);
- const original=machine(), other=machine();
- await original.setup();const admin=await original.adminLogin();
- assert.equal((await interact(original,'save',admin)).status,200);
- const separate={...owner,username:'different-admin',password:'different owner password'};
- assert.equal((await other.post('auth/setup',{...separate,...credentials})).status,200);const localAdmin=await other.adminLogin(separate.username,separate);
- assert.equal((await (await other.request('github/status',{token:localAdmin})).json()).canReplace,true);
- assert.equal((await interact(other,'restore',localAdmin)).status,409);
- const trade=await other.post('work/trades',payload,localAdmin);
- assert.equal(trade.status,201);
- assert.equal((await interact(other,'restore',localAdmin,{...credentials,replace:true})).status,409);
- const empty=machine();assert.equal((await empty.post('auth/setup',{...separate,...credentials})).status,200);const emptyAdmin=await empty.adminLogin(separate.username,separate);
- assert.equal((await interact(empty,'restore',emptyAdmin,{...credentials,replace:true})).status,200);
- assert.equal((await empty.post('auth/login',separate)).status,401);
- assert.equal((await empty.post('auth/login',owner)).status,200);
-});
-
-test('localhost blocks use without a verified token and only the admin can recover or rotate it',async t=>{
+test('a bad shared token never replaces the saved token and admins can rotate a revoked token',async t=>{
  const {machine,interact,credentials,revoked}=githubFixture(t);
- const local=machine();
- assert.equal((await local.post('auth/setup',owner)).status,400);
- assert.equal((await local.post('auth/setup',{...owner,...credentials,token:'github_pat_'+'z'.repeat(30)})).status,428);
- assert.equal(local.env.DB.sql.prepare('SELECT count(*) n FROM accounts').get().n,0);
- await local.setup();
+ const local=machine();await local.setup();
+ const original=()=>local.env.DB.sql.prepare('SELECT token_ciphertext FROM github_connection').get().token_ciphertext;
+ const cipher=original();assert.ok(!cipher.includes(credentials.token));
  const normal=await tokenOf(await local.post('auth/login',owner));
  const admin=await local.adminLogin();
- const stored=()=>local.env.DB.sql.prepare('SELECT token_ciphertext FROM github_connection').get()?.token_ciphertext;
- assert.ok(stored()&&!stored().includes(credentials.token));
  assert.equal((await interact(local,'connect',normal)).status,403);
  assert.equal((await local.post('github/connect',credentials,admin)).status,403);
- local.env.DB.sql.exec('DELETE FROM github_connection');
- const denied=await local.request('work/trades',{token:normal});
- assert.equal(denied.status,428);assert.equal((await denied.json()).code,'github_required');
- assert.equal((await local.post('auth/login',owner)).status,428);
- assert.equal((await local.register('blocked')).status,428);
- const recovery=await local.adminLogin();
- assert.equal((await interact(local,'connect',recovery)).status,200);
- const previous=stored();
- assert.equal((await interact(local,'connect',recovery,{...credentials,token:'github_pat_'+'z'.repeat(30)})).status,428);
- assert.equal(stored(),previous);
+ assert.equal((await interact(local,'connect',admin,{...credentials,token:'github_pat_'+'z'.repeat(30)})).status,428);
+ assert.equal(original(),cipher);
  revoked.add(credentials.token);
  t.mock.timers.enable({apis:['Date'],now:Date.now()+61_000});
- assert.equal((await local.request('market',{token:normal})).status,428);
- const nextToken='github_pat_'+'y'.repeat(30);
- const rotated=await interact(local,'connect',recovery,{...credentials,token:nextToken});
- assert.equal(rotated.status,200);assert.equal((await rotated.text()).includes(nextToken),false);
- assert.notEqual(stored(),previous);assert.equal(stored().includes(nextToken),false);
- assert.equal((await local.request('market',{token:normal})).status,200);
+ assert.equal((await local.post('auth/login',owner)).status,428);
+ const rotated='github_pat_'+'y'.repeat(30);
+ assert.equal((await interact(local,'connect',await local.adminLogin(),{...credentials,token:rotated})).status,200);
+ assert.notEqual(original(),cipher);assert.ok(!original().includes(rotated));
  assert.equal((await local.post('auth/login',owner)).status,200);
 });

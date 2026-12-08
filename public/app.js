@@ -37,6 +37,7 @@ async function api(path,method='GET',data){
  const token=sessionToken;
  const res=await fetch('/api/'+path,{method,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(45000),headers:{...(token?{authorization:`Bearer ${token}`}:{}),...(data?{'content-type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});
  const obj=await res.json();
+ if(res.headers.get('X-Verdant-Sync')==='pending')toast('Saved on this PC. GitHub sync is pending.');
  if(token!==sessionToken)throw Error('Workspace changed.');
  if(!res.ok){if(res.status===428&&workspaceReady&&/^(?:work\/|market$|chain\?)/.test(path))githubRequired(obj.error);if(res.status===401&&workspaceReady&&/^(?:work\/|market$|chain\?)/.test(path)){workspaceReady=false;sessionToken=null;$('#dialog').close();gate('loading');location.reload();}throw Object.assign(Error(obj.error||'Request failed.'),{status:res.status});}
  return obj;
@@ -45,7 +46,7 @@ function route(v){location.hash=v;}
 function view(){const v=location.hash.slice(1);return [...nav.map(n=>n[0]),'audit','admin'].includes(v)?v:'overview';}
 function dialog(title,subtitle,body,onSubmit){const d=$('#dialog');d.innerHTML=`<form><div class="dialog-head"><div><h2 id="dialog-title">${title}</h2><p>${subtitle}</p></div><button type="button" class="icon-btn" aria-label="Close dialog" data-action="dismiss">${icon('close')}</button></div>${body}<p class="form-error" role="alert"></p></form>`;if(!d.open)d.showModal();d.querySelector('form').onsubmit=async e=>{e.preventDefault();const f=e.currentTarget,submit=e.submitter; if(submit)submit.disabled=true; $('.form-error',f).textContent='';try{await onSubmit(Object.fromEntries(new FormData(f)),f);}catch(err){$('.form-error',f).textContent=err.message;}finally{if(submit)submit.disabled=false;}};return d;}
 const submit=text=>`<div class="dialog-actions">${btn('Cancel','dismiss')}<button class="btn primary" type="submit">${text}</button></div>`;
-const githubHelp=`<p>Use a <a href="https://github.com/new" target="_blank" rel="noopener noreferrer">private GitHub repository</a> initialized with a README and a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained token</a> for that repository. Give it <strong>Contents: Read and write</strong> to save backups, or read-only to restore.</p>`;
+const githubHelp=`<p>Use a <a href="https://github.com/new" target="_blank" rel="noopener noreferrer">private GitHub repository</a> initialized with a README and a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained token</a> for that repository. Give it <strong>Contents: Read and write</strong> to sync accounts and trades.</p>`;
 function githubFields(repository='',locked=false){
  return field('repository','GitHub repository (owner/name)',repository,'text',`required maxlength="140" autocomplete="off" spellcheck="false" ${locked?'readonly':''}`)+field('token','GitHub personal access token','','password','required maxlength="261" autocomplete="off"');
 }
@@ -62,76 +63,61 @@ async function githubConnectionDialog(){
  $('form',d).autocomplete='off';
  d.addEventListener('close',()=>{const input=$('input[name="token"]',d);if(input)input.value='';},{once:true});
 }
-async function githubDialog(initial=false){
- const status=await api('github/status');
- const explanation=initial?(state.localhost?'Restore the accounts and trades from your other PC. After restoring, sign in with your existing username and password.':'Import existing accounts and trades into this new shared workspace. This server will not save your GitHub token.'):'Save a version of all accounts and trading data, or pull the latest version before making changes on this PC.';
- const d=dialog('GitHub workspace backup',explanation,`${initial||!status.configured?githubHelp:'<p>Uses the saved GitHub token. GitHub receives only an encrypted backup.</p>'}
- ${status.repository?`<p>Linked to <b>${esc(status.repository)}</b> · ${status.dirty?'Local changes not saved to GitHub':'No unsaved local changes'}</p>`:''}
- ${!initial&&status.canReplace?'<p>Restoring here will replace the separately created local admin. This option is available only when there are no other users or trading records on this PC.</p>':''}
- ${!status.configured?githubFields(status.repository??''):''}
- ${initial?installationKey():''}
- ${field('key','Recovery key (64 hexadecimal characters)','','password','required pattern="[A-Fa-f0-9]{64}" maxlength="64" autocomplete="off"')}
- ${initial?'<p>Use the same repository and recovery key as on the original PC.</p>':`<div class="tool-row">${!status.repository?'<button type="button" class="btn outline" id="github-key">Generate recovery key</button>':''}</div><p>Keep the recovery key somewhere safe, separate from GitHub. You need it on every PC that restores this workspace.</p>`}
- <div class="dialog-actions">${btn('Cancel','dismiss')}${!initial?'<button class="btn primary" name="operation" value="save" type="submit">Save to GitHub</button>':''}<button class="btn outline" name="operation" value="restore" type="submit" ${!initial&&status.dirty&&!status.canReplace?'disabled':''}>Restore from GitHub</button></div>`,async (body,form)=>{
-  const action=form.dataset.operation;
-  if(action==='restore'&&!initial&&status.canReplace){
-   if(!confirm('Replace the separately created local admin and settings with the GitHub workspace?'))return;
-   body.replace=true;
-  }
-  if(initial&&state.localhost&&localSetupKey)body.setupKey=localSetupKey;
-  const result=await api(`github/${action}`,'POST',body);
-  if(initial)localSetupKey=undefined;
-  d.close();d.replaceChildren();
-  if(action==='restore'&&!result.unchanged){await switchWorkspace(null);toast('Workspace restored. Sign in with an existing account.');}
-  else toast(result.unchanged?'Already up to date.':result.dirty?'Saved a backup. Newer local changes still need saving.':'Encrypted backup saved on GitHub.');
+async function joinGithub(){
+ const d=dialog('Connect this PC','The administrator connects this installation once. Members only need their Verdant account.',`${githubHelp}${githubFields()}${installationKey()}${submit('Connect this PC')}`,async body=>{
+  if(localSetupKey)body.setupKey=localSetupKey;
+  await api('github/join','POST',body);
+  localSetupKey=undefined;d.close();d.replaceChildren();
+  await switchWorkspace(null);
  });
  const form=$('form',d);form.autocomplete='off';
- form.addEventListener('submit',e=>{form.dataset.operation=e.submitter?.value||(initial?'restore':'save');},{capture:true});
- $('#github-key',d)?.addEventListener('click',()=>{
-  if(form.elements.key.value&&!confirm('Replace the recovery key in this form?'))return;
-  const input=form.elements.key;
-  input.type='text';input.value=Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('');input.select();
- });
- d.addEventListener('close',()=>{if(form.isConnected){if(form.elements.token)form.elements.token.value='';if(form.elements.setupKey)form.elements.setupKey.value='';form.elements.key.value='';}},{once:true});
+ d.addEventListener('close',()=>{if(form.isConnected){form.elements.token.value='';if(form.elements.setupKey)form.elements.setupKey.value='';}},{once:true});
+}
+async function syncGithub(){
+ await api('github/sync','POST',{});
+ toast('Workspace saved to GitHub.');
 }
 const installationKey=()=>state.localhost&&localSetupKey?'':field('setupKey','Installation key','','password','required maxlength="512" autocomplete="off"');
-function gate(mode,message=''){
- const register=mode==='register', setup=mode==='setup', pending=mode==='loading', unavailable=mode==='error';
- const title={github:'GitHub connection required',loading:'Connecting to Verdant',error:'Workspace unavailable',register:'Create an account',setup:'Set up admin access',signin:'Sign in to Verdant'}[mode];
+function gate(mode,message='',challenge=null){
+ const verifying=mode==='verify', register=mode==='register', setup=mode==='setup', pending=mode==='loading', unavailable=mode==='error';
+ const title={verify:'Verify access',github:'GitHub connection required',loading:'Connecting to Verdant',error:'Workspace unavailable',register:'Create an account',setup:'Set up admin access',signin:'Sign in to Verdant'}[mode];
  const passwordField=(name,label,fresh=false)=>field(name,label,'','password',`required minlength="12" maxlength="128" autocomplete="${fresh?'new-password':'off'}"`);
- const credentials=`${field('username',setup?'Your account username':'Username','','text',`required maxlength="${register||setup?48:254}" autocomplete="username" autocapitalize="none" spellcheck="false"`)}${passwordField('password',setup?'Your normal account password':'Password',setup||register)}`;
+ const credentials=verifying?passwordField('password','Second password'):`${field('username',setup?'Your account username':'Username','','text',`required maxlength="${register||setup?48:254}" autocomplete="username" autocapitalize="none" spellcheck="false"`)}${passwordField('password',setup?'Your normal account password':'Password',setup||register)}`;
  const switcher=mode==='signin'?state.registration?btn('Create a paper account','register','quiet'):state.setupAllowed&&!state.localhost?btn('Admin setup','owner-setup','quiet'):'':setup&&state.localhost?'':btn('Back to sign in','signin','quiet');
- const intro=setup?'Creating a new workspace? Choose your normal account password and a separate admin password.':state.setup?'This workspace is not ready for sign-in yet.':'Use your account password to sign in, or your workspace admin password to open Account controls.';
- const restore=setup&&state.restoreAllowed?`<p>Already have an account on another PC? Restore its backup before creating anything new here.</p>${btn('Restore from GitHub','github-restore','outline')}`:'';
+ const intro=setup?'Set up this workspace and connect a private GitHub repository.':verifying?'Enter the second password to continue.':state.setup?'This workspace is not ready for sign-in yet.':'Sign in with your account username and password.';
+ const connect=setup&&state.joinAllowed?`<p>Already set up this workspace on another PC?</p>${btn('Connect this PC','github-join','outline')}`:'';
  const usernameTip=register||setup?'<p>New usernames use 3–48 letters, numbers, dots, underscores or hyphens and start with a letter or number.</p>':'';
- const content=mode==='github'?`<p role="alert">${esc(message)}</p>${state.user?.role==='admin'&&state.localhost?btn('Set or change GitHub token','github-connect','primary'):''}${btn('Try again','retry-session','outline')}${btn('Back to sign in','logout','quiet')}`:pending?'<p role="status">Connecting…</p>':unavailable?`<p role="alert">${esc(message)}</p>${btn('Try again','retry-session','outline')}`:`${restore}<p>${intro}</p>${message?`<p role="status">${esc(message)}</p>`:''}<form id="gate-form" autocomplete="off">${credentials}${setup?passwordField('adminPassword','Workspace admin password',true)+installationKey():''}${usernameTip}${setup&&state.localhost?githubHelp+githubFields():''}<p class="form-error" role="alert"></p><button class="btn primary" type="submit">${setup?'Finish setup':register?'Create account':'Sign in'}</button>${mode==='signin'&&!state.setup?'<button class="btn outline" type="submit" value="admin">Sign in as admin</button>':''}${switcher}</form>`;
+ const content=mode==='github'?`<p role="alert">${esc(message)}</p>${state.user?.role==='admin'&&state.localhost?btn('Set or change GitHub token','github-connect','primary'):''}${btn('Try again','retry-session','outline')}${btn('Back to sign in','logout','quiet')}`:pending?'<p role="status">Connecting…</p>':unavailable?`<p role="alert">${esc(message)}</p>${btn('Try again','retry-session','outline')}`:`${connect}<p>${intro}</p>${message?`<p role="status">${esc(message)}</p>`:''}<form id="gate-form" autocomplete="off">${credentials}${setup?passwordField('first','First admin password',true)+passwordField('second','Second admin password',true)+installationKey():''}${usernameTip}${setup&&state.localhost?githubHelp+githubFields():''}<p class="form-error" role="alert"></p><button class="btn primary" type="submit">${setup?'Finish setup':verifying?'Verify':register?'Create account':'Sign in'}</button>${switcher}</form>`;
  $('#shell').innerHTML=`<main class="gate"><section class="panel gate-card" aria-labelledby="gate-title"><div class="brand gate-brand"><span class="brand-icon">${icon('logo',23)}</span><span><b>verdant<span>.</span></b><small>TRADING WORKSPACE</small></span></div><h1 id="gate-title">${title}</h1>${content}<p class="gate-note"><span class="live-dot"></span> Paper mode · No live orders</p></section></main>`;
  const form=$('#gate-form');
  if(!form)return;
  let busy=false, pendingEnter=null;
  async function send(action){
-  if(busy||!form.isConnected||!form.reportValidity())return;
+  if(busy||!form.isConnected||!(action==='challenge'?form.elements.password.reportValidity():form.reportValidity()))return;
   busy=true;
   const body=Object.fromEntries(new FormData(form));
   if(setup&&state.localhost&&localSetupKey)body.setupKey=localSetupKey;
+  if(verifying)body.challenge=challenge;
   for(const control of form.elements)control.disabled=true;
   const error=$('.form-error',form);error.textContent='';
   try{
    const result=await api(`auth/${action}`,'POST',body);
-   if(setup){localSetupKey=undefined;state.setup=false;state.setupAllowed=false;state.registration=true;state.restoreAllowed=false;gate('signin','Setup complete. To save an encrypted backup, sign in as admin and open Account controls → GitHub backup.');return;}
+   if(setup){localSetupKey=undefined;state.setup=false;state.setupAllowed=false;state.registration=true;state.joinAllowed=false;gate('signin','Setup complete.');return;}
+   if(action==='challenge'){gate('verify','',result.challenge);$('#gate-form input').focus();return;}
    sessionToken=result.token;await openWorkspace();
   }catch(err){
+   if(verifying){gate('signin',err.message);return;}
    error.textContent=err.message;for(const control of form.elements)control.disabled=false;busy=false;
   }
  }
- form.onsubmit=e=>{e.preventDefault();clearTimeout(pendingEnter);pendingEnter=null;void send(mode==='signin'?(e.submitter?.value==='admin'?'admin':'login'):mode);};
+ form.onsubmit=e=>{e.preventDefault();clearTimeout(pendingEnter);pendingEnter=null;void send(mode==='signin'?'login':mode);};
  if(mode==='signin'){
   form.addEventListener('input',()=>{clearTimeout(pendingEnter);pendingEnter=null;});
   form.addEventListener('keydown',e=>{
    if(e.key!=='Enter'||e.isComposing||!['username','password'].includes(e.target.name)||e.target.tagName!=='INPUT')return;
    e.preventDefault();
    if(e.repeat||busy)return;
-   if(pendingEnter!==null){clearTimeout(pendingEnter);pendingEnter=null;void send('admin');return;}
+   if(pendingEnter!==null){clearTimeout(pendingEnter);pendingEnter=null;void send('challenge');return;}
    pendingEnter=setTimeout(()=>{pendingEnter=null;void send('login');},450);
   });
  }
@@ -140,12 +126,12 @@ async function openWorkspace(){
  gate('loading');
  try{
   const session=await api('session');
-  state.user=session.user;state.provider=session.provider;state.setup=session.setup;state.setupAllowed=session.setupAllowed;state.registration=session.registration;state.localhost=session.localhost;state.restoreAllowed=session.restoreAllowed;
+  state.user=session.user;state.provider=session.provider;state.setup=session.setup;state.setupAllowed=session.setupAllowed;state.registration=session.registration;state.localhost=session.localhost;state.joinAllowed=session.joinAllowed;
   if(!state.user){
    sessionToken=null;
    if(!session.setupAllowed||!session.localhost)localSetupKey=undefined;
    if(localSetupKey)gate('setup');
-   else if(session.setup&&session.localhost)gate('error','To set up or restore on this PC, close the launcher window and reopen Start Trading. Use the browser tab it opens.');
+   else if(session.setup&&session.localhost)gate('error','To configure this PC, close the launcher window and reopen Start Trading. Use the browser tab it opens.');
    else gate('signin');
    return;
   }
@@ -266,7 +252,7 @@ function audit(){return `${heading('ADMINISTRATION','Admin ledger','Inspect reco
 <section class="panel content-panel">${panel('Audit trail','Only visible to administrators in their own workspace.')}${state.user?.role!=='admin'?empty('Administrative access required','This ledger is not visible to member accounts.'):!state.audit?.length?empty('No administrative entries','Backdate a paper trade or exit with a reason to populate this ledger.'):`<div class="scroll"><table class="records"><thead><tr><th>Recorded</th><th>Actor</th><th>Action</th><th>Reason</th><th>Snapshot</th></tr></thead><tbody>${state.audit.map(a=>`<tr><td>${esc(a.recorded)}</td><td>${esc(a.actor_username??a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.reason)}</td><td><details><summary>View</summary><pre>${esc(JSON.stringify(JSON.parse(a.snapshot),null,2))}</pre></details></td></tr>`).join('')}</tbody></table></div>`}</section>`;}
 function exportTrades(){const url=URL.createObjectURL(new Blob([JSON.stringify({exported:new Date().toISOString(),trades:state.trades,plans:state.plans,collections:state.collections,settings:state.settings},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='verdant-paper-journal.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 const workspace=workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,switchWorkspace,openScanChain:(symbol,expiry)=>{route('options');loadChain(symbol,expiry);}});
-const actions={...workspace.actions,'focus-tab':()=>setFocus(state.focus==='tab'?'':'tab'),'focus-graph':()=>{setFocus('payoff');$('.chart-wrap .focus-exit')?.focus();},'focus-analytics':()=>{setFocus('analytics');$('.history-curve .focus-exit')?.focus();},'exit-focus':()=>setFocus(''),menu:e=>e.setAttribute('aria-expanded',String($('#sidebar').classList.toggle('mobile-open'))),signin:()=>gate('signin'),register:()=>gate('register'),'owner-setup':()=>gate('setup'),'github-restore':()=>githubDialog(true),'github-backup':()=>githubDialog(),'github-connect':githubConnectionDialog,'retry-session':openWorkspace,dismiss:()=>$('#dialog').close(),logout:async()=>{try{await api('auth/logout','POST',{});}finally{sessionToken=null;workspaceReady=false;gate('loading');location.reload();}},retry:()=>loadChain(state.symbol),demo:()=>{state.mode='demo';state.chain=null;state.legs=[];loadChain(state.symbol);},symbol:e=>{route('options');loadChain(e.dataset.symbol);},build:buildDialog,clear:()=>{buildJob++;state.legs=[];state.strategy='Custom Legs';renderWorkbench();},'edit-legs':editLegs,leg:e=>{const o=state.chain?.rows.find(l=>l.id===e.dataset.id);if(!o||mid(o)===null){toast('This contract has no usable premium.');return;}if(state.legs.length>=12&&!state.legs.some(l=>l.id===o.id)){toast('You can add up to 12 legs.');return;}state.legs=state.legs.some(l=>l.id===o.id)?state.legs.filter(l=>l.id!==o.id):[...state.legs,{...o,qty:1,premium:mid(o)}];state.strategy='Custom Legs';renderWorkbench();},trade:()=>tradeDialog(),'spread-trade':()=>tradeDialog(true),inspect:e=>inspectTrade(e.dataset.id),exit:e=>closeTrade(e.dataset.id),plan:planDialog,'run-plan':e=>runPlan(e.dataset.id),export:exportTrades};
+const actions={...workspace.actions,'focus-tab':()=>setFocus(state.focus==='tab'?'':'tab'),'focus-graph':()=>{setFocus('payoff');$('.chart-wrap .focus-exit')?.focus();},'focus-analytics':()=>{setFocus('analytics');$('.history-curve .focus-exit')?.focus();},'exit-focus':()=>setFocus(''),menu:e=>e.setAttribute('aria-expanded',String($('#sidebar').classList.toggle('mobile-open'))),signin:()=>gate('signin'),register:()=>gate('register'),'owner-setup':()=>gate('setup'),'github-join':joinGithub,'github-sync':syncGithub,'github-connect':githubConnectionDialog,'retry-session':openWorkspace,dismiss:()=>$('#dialog').close(),logout:async()=>{try{await api('auth/logout','POST',{});}finally{sessionToken=null;workspaceReady=false;gate('loading');location.reload();}},retry:()=>loadChain(state.symbol),demo:()=>{state.mode='demo';state.chain=null;state.legs=[];loadChain(state.symbol);},symbol:e=>{route('options');loadChain(e.dataset.symbol);},build:buildDialog,clear:()=>{buildJob++;state.legs=[];state.strategy='Custom Legs';renderWorkbench();},'edit-legs':editLegs,leg:e=>{const o=state.chain?.rows.find(l=>l.id===e.dataset.id);if(!o||mid(o)===null){toast('This contract has no usable premium.');return;}if(state.legs.length>=12&&!state.legs.some(l=>l.id===o.id)){toast('You can add up to 12 legs.');return;}state.legs=state.legs.some(l=>l.id===o.id)?state.legs.filter(l=>l.id!==o.id):[...state.legs,{...o,qty:1,premium:mid(o)}];state.strategy='Custom Legs';renderWorkbench();},trade:()=>tradeDialog(),'spread-trade':()=>tradeDialog(true),inspect:e=>inspectTrade(e.dataset.id),exit:e=>closeTrade(e.dataset.id),plan:planDialog,'run-plan':e=>runPlan(e.dataset.id),export:exportTrades};
 document.addEventListener('click',async e=>{const target=e.target.closest('[data-action]');if(!target||target.disabled)return;try{await actions[target.dataset.action]?.(target);}catch(err){toast(err.message);}});
 document.addEventListener('submit',async e=>{const f=e.target;if(!['symbol-search','chain-search','settings-form','scan-form','snapshot-form'].includes(f.id))return;e.preventDefault();const b=Object.fromEntries(new FormData(f));try{if(f.id==='scan-form')await workspace.runScan(b);else if(f.id==='snapshot-form')await workspace.loadSnapshots(b.symbol.trim().toUpperCase());else if(f.id==='settings-form'){await saveSettings({equity:+b.equity,risk:+b.risk,allocation:+b.allocation,width:+b.width,fee:+b.fee,target:b.target?+b.target:null,accent:b.accent,autoCapture:!!b.autoCapture});toast('Preferences saved.');}else{if(f.id==='symbol-search')route('options');await loadChain(b.symbol);}}catch(err){toast(err.message);}});
 document.addEventListener('change',async e=>{const t=e.target;try{switch(t.id){case'portfolio-filter':state.portfolioFilter=t.value;render();$('#portfolio-filter')?.focus();break;case'expiry':await loadChain(state.symbol,t.value);break;case'strike-range':state.chainRange=+t.value;setupWorkbench();$('#strike-range')?.focus();break;case'strategy':state.strategy=t.value;if(state.strategy!=='Custom Legs')await buildSpread();else buildJob++;break;case'range':case'days':case'iv':case'show-model':state.scenario= {range:+$('#range').value,days:Math.min(365,Math.max(0,+$('#days').value)),iv:Math.min(200,Math.max(-95,+$('#iv').value)),show:$('#show-model').checked};$('#graph').innerHTML=chart();break;case'group':state.group=t.value;render();$('#group')?.focus();break;case'analytics-since':state.analyticsSince=t.value;render();break;case'analytics-until':state.analyticsUntil=t.value;render();break;case'status-filter':state.status=t.value;$('#journal-rows').innerHTML=journalRows();break;case'since':state.since=t.value;$('#journal-rows').innerHTML=journalRows();break;case'until':state.until=t.value;$('#journal-rows').innerHTML=journalRows();break;case'feed':state.mode=t.value;state.chain=null;state.legs=[];await loadChain(state.symbol);break;}}catch(err){if(t.id==='strategy'){state.legs=[];renderWorkbench();}toast(err.message);}});
