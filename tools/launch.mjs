@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -13,7 +14,7 @@ const url = `http://${host}:${port}`;
 const args = process.argv.slice(2);
 const resetAccess = args.includes('--reset-access');
 const suppliedURL = args.find(arg => arg.startsWith('--workspace-url='))?.slice('--workspace-url='.length);
-const shared = suppliedURL ?? process.env.VERDANT_WORKSPACE_URL;
+const shared = process.env.VERDANT_WORKSPACE_URL;
 const ownerServer = args.includes('--owner-server');
 const setupAdmin = args.includes('--setup-admin');
 const windows = process.platform === 'win32';
@@ -123,6 +124,59 @@ async function serve() {
   }
 }
 
+function sharedTarget(value) {
+  let target;
+  try { target = new URL(value.trim()); } catch { throw new Error('Enter a valid HTTPS workspace link.'); }
+  if (target.protocol !== 'https:' || target.username || target.password) throw new Error('Use an HTTPS workspace link without a username or password in it.');
+  return target.href;
+}
+
+async function showWorkspaceEntry() {
+  const css = await readFile(join(root, 'public', 'style.css'), 'utf8');
+  let origin;
+  const page = (res, error = '') => {
+    res.writeHead(error ? 400 : 200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Open Verdant</title><style>${css}</style></head>
+      <body><main class="gate"><section class="panel gate-card" aria-labelledby="title">
+      <div class="brand gate-brand"><span><b>verdant<span>.</span></b><small>TRADING WORKSPACE</small></span></div>
+      <h1 id="title">Open your trading workspace</h1>
+      <p>Open the same workspace link on any device to sign in with your existing account and see your trades.</p>
+      ${error ? `<p role="alert">${error}</p>` : ''}
+      <form method="post" action="/"><label>Shared workspace link<input type="url" name="url" placeholder="https://…" maxlength="2048" required></label>
+      <button class="btn primary" type="submit">Open shared workspace</button></form>
+      <p class="gate-note">This screen does not create a new account or database on this device.</p>
+      </section></main></body></html>`);
+  };
+  const server = createHttpServer(async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+    if (req.headers.host !== new URL(origin).host || (req.method === 'POST' && req.headers.origin !== origin)) { res.writeHead(403).end(); return; }
+    if (req.url !== '/') { res.writeHead(404).end(); return; }
+    if (req.method === 'GET') { page(res); return; }
+    if (req.method !== 'POST') { res.writeHead(405).end(); return; }
+    try {
+      let body = '';
+      for await (const chunk of req) {
+        body += chunk;
+        if (body.length > 8192) { res.writeHead(413).end(); return; }
+      }
+      const target = sharedTarget(new URLSearchParams(body).get('url') ?? '');
+      res.writeHead(303, { Location: target });
+      res.end();
+      server.close();
+    } catch {
+      if (!res.destroyed) page(res, 'Enter a valid HTTPS workspace link without a username or password in it.');
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, host, () => { origin = `http://${host}:${server.address().port}`; resolve(); });
+  });
+  console.log(`Open Verdant startup at ${origin}`);
+  await openBrowser(origin);
+}
+
 try {
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || (major === 22 && minor < 12)) throw new Error('Node.js 22.12+ and npm are required. Install a current Node.js LTS release.');
@@ -142,12 +196,17 @@ try {
     }
     await serve();
   } else {
-    if (!shared) throw new Error('No shared workspace URL is configured. Ask the administrator for the HTTPS link. Open it directly, set VERDANT_WORKSPACE_URL, or supply --workspace-url=https://your-workspace. No local workspace was started.');
+    const release = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    const value = suppliedURL ?? (shared?.trim() || release.verdantWorkspaceURL);
     let target;
-    try { target = new URL(shared); } catch { throw new Error('Enter a valid shared HTTPS workspace URL.'); }
-    if (target.protocol !== 'https:' || target.username || target.password) throw new Error('Enter a shared HTTPS workspace URL without embedded credentials.');
-    console.log(`Open the shared Verdant workspace at ${target.href}`);
-    await openBrowser(target.href);
+    if (suppliedURL !== undefined) target = sharedTarget(suppliedURL);
+    else if (value) {
+      try { target = sharedTarget(value); } catch { /* Correct invalid saved configuration in the browser. */ }
+    }
+    if (target) {
+      console.log(`Open the shared Verdant workspace at ${target}`);
+      await openBrowser(target);
+    } else await showWorkspaceEntry();
   }
 } catch (error) {
   console.error(`Trading startup: ${error.message}`);

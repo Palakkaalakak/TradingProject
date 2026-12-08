@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-08 — Open the shared workspace from the browser
+
+- **Author:** AI coding assistant.
+- **Changes:** Replaced the unconfigured startup error with a loopback browser form. Regular startup opens the shared HTTPS workspace and never creates a separate database. A release can ship a canonical URL in `package.json`; explicit launch arguments still work.
+- **Verification:** `npm test`, `npm run build`, and `git diff --check`; regressions cover launching without a URL, rejecting non-HTTPS links and cross-origin form posts, and forwarding to the shared workspace. Existing integration tests use the same database from multiple clients.
+- **Open:** No permanent production URL was configured or deployed, and the native Windows launcher was not exercised.
+
 ## 2026-12-03 — One workspace and one admin password across devices
 
 - **Author:** AI coding assistant.
