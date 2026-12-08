@@ -96,11 +96,14 @@ export function githubConnection({query,fail}){
   await contents.body?.cancel();
   return metadata.default_branch;
  }
- async function make(c,body,repository=nameOf(body.repository)){
-  const token=typeof body?.token==='string'?body.token.trim():null;
+ async function verify(body){
+  const repository=nameOf(body.repository),token=typeof body.token==='string'?body.token.trim():null;
   if(!repository||!validToken(token))throw fail('Enter a GitHub owner/repository and a valid personal access token.');
+  return {repository,token,branch:await inspect(repository,token)};
+ }
+ async function make(c,body){
   if(!hexKey.test(c.env.VERDANT_MACHINE_KEY??''))throw fail('Restart Verdant using Start Trading.bat to enable local token storage.',503);
-  const branch=await inspect(repository,token),cipher=await tokenCipher(c,token);
+  const {repository,token,branch}=await verify(body),cipher=await tokenCipher(c,token);
   remember(cipher,{branch});
   return {repository,cipher,token,branch};
  }
@@ -123,12 +126,12 @@ export function githubConnection({query,fail}){
  const saveStatement=(c,value,owner=null)=>query(c,`INSERT INTO github_connection(id,repository,token_ciphertext)
   SELECT 1,?,? WHERE (? IS NULL OR EXISTS(SELECT 1 FROM installation WHERE owner=?))
   ON CONFLICT(id) DO UPDATE SET repository=excluded.repository,token_ciphertext=excluded.token_ciphertext`,value.repository,value.cipher,owner,owner);
- return {row,make,active,saveStatement,locked};
+ return {row,verify,make,active,saveStatement,locked};
 }
 
 export function installGithubSync(app,{query,json,fail,connection,bootstrapAllowed,validBootstrap}){
  const sync=c=>query(c,'SELECT * FROM workspace_sync WHERE id=1').first();
- const sameOrigin=c=>{if(c.req.header('origin')!==new URL(c.req.url).origin)throw fail('Open GitHub setup from this localhost app.',403);};
+ const sameOrigin=c=>{if(c.req.header('origin')!==new URL(c.req.url).origin)throw fail('Open GitHub setup from this workspace.',403);};
  const populated=c=>query(c,'SELECT 1 FROM accounts LIMIT 1').first();
  const emptyOwner=c=>query(c,`SELECT 1 AS eligible WHERE (SELECT COUNT(*) FROM accounts)=1
   AND EXISTS(SELECT 1 FROM installation WHERE id=1)
@@ -137,9 +140,10 @@ export function installGithubSync(app,{query,json,fail,connection,bootstrapAllow
  const localOnly=c=>{if(!localWorkspace(c))throw fail('GitHub backup is available only in the localhost app.',404);};
  const conflict=()=>fail('This workspace changed locally or on GitHub. Nothing was overwritten. Save from the PC with the latest edits or restore into a clean installation.',409);
  const authorize=async(c,action)=>{
+  // Hosted import is bootstrap-only. Ongoing backup and restore remain localhost-only.
+  if(action==='restore'&&bootstrapAllowed(c)&&!await populated(c))return;
   localOnly(c);
-  // Initial restore is for a blank localhost database. Once accounts exist, only its owner can transfer the data.
-  if(c.get('account')?.role==='admin'||action==='restore'&&bootstrapAllowed(c)&&!await populated(c))return;
+  if(c.get('account')?.role==='admin')return;
   throw fail('Sign in as the workspace administrator first.',403);
  };
  app.get('/api/github/status',async c=>{
@@ -150,7 +154,7 @@ export function installGithubSync(app,{query,json,fail,connection,bootstrapAllow
   localOnly(c);sameOrigin(c);await authorize(c,'connect');
   const body=await json(c), repository=nameOf(body.repository), state=await sync(c);
   if(state.repository&&state.repository!==repository)throw fail('Replace the token for the existing backup repository. Changing backup repositories is not supported.',409);
-  const value=await connection.make(c,body,repository);
+  const value=await connection.make(c,body);
   const actor=c.get('account').actor;
   const result=await query(c,`INSERT INTO github_connection(id,repository,token_ciphertext)
    SELECT 1,?,? WHERE EXISTS(SELECT 1 FROM installation WHERE owner=?)
@@ -161,13 +165,13 @@ export function installGithubSync(app,{query,json,fail,connection,bootstrapAllow
  });
  app.post('/api/github/:action',async c=>{
   const action=c.req.param('action');if(!['save','restore'].includes(action))throw fail('Unknown GitHub action.',404);
-  localOnly(c);sameOrigin(c);await authorize(c,action);
+  await authorize(c,action);sameOrigin(c);
   const b=await json(c);
   if(typeof b.key!=='string'||!hexKey.test(b.key))throw fail('Enter the 64-character recovery key.');
   if(!c.get('account')&&!await validBootstrap(c,b.setupKey))throw fail('A valid installation key is required.',403);
-  const stored=await connection.row(c);
-  const usesNewToken=action==='restore'&&!stored;
-  const config=usesNewToken?await connection.make(c,b,nameOf(b.repository)):await connection.active(c);
+  const onOwnerPC=localWorkspace(c);
+  const usesNewToken=onOwnerPC&&action==='restore'&&!await connection.row(c);
+  const config=!onOwnerPC?await connection.verify(b):usesNewToken?await connection.make(c,b):await connection.active(c);
   const {repository:repo,branch}=config;
   const github=async(path,method='GET',body)=>{
    try{return await githubFetch(config.token,path,method,body);}

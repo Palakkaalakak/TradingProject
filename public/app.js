@@ -61,7 +61,7 @@ async function githubConnectionDialog(){
 }
 async function githubDialog(initial=false){
  const status=await api('github/status');
- const explanation=initial?'Recover the original accounts and trades on the designated workspace server.':'Save a version of all accounts and trading data, or pull the latest version before making changes on this PC.';
+ const explanation=initial?(state.localhost?'Recover the original accounts and trades on the designated workspace server.':'Import existing accounts and trades into this new shared workspace. This server will not save your GitHub token.'):'Save a version of all accounts and trading data, or pull the latest version before making changes on this PC.';
  const d=dialog('GitHub workspace backup',explanation,`${initial||!status.configured?githubHelp:'<p>Uses the saved GitHub token. GitHub receives only an encrypted backup.</p>'}
  ${status.repository?`<p>Linked to <b>${esc(status.repository)}</b> · ${status.dirty?'Local changes not saved to GitHub':'No unsaved local changes'}</p>`:''}
  ${!initial&&status.canReplace?'<p>Restoring here will replace the separately created local admin. This option is available only when there are no other users or trading records on this PC.</p>':''}

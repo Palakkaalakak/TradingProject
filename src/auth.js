@@ -81,7 +81,7 @@ export function installAuth(app,{query,json,ok,fail,connection}){
   if(a&&ownerServer(c)){try{await requireConnection(c);}catch(e){if(e.status!==428)throw e;github=e.message;}}
   return c.json({github,user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
    provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:!config&&bootstrapAllowed(c),
-   localhost:localWorkspace(c),restoreAllowed:localWorkspace(c)&&bootstrapAllowed(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),registration:config?.registration===1});
+   localhost:localWorkspace(c),restoreAllowed:bootstrapAllowed(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),registration:config?.registration===1});
  });
  app.post('/api/auth/:action',async c=>{
   const action=c.req.param('action');

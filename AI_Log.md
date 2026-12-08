@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-08 — Import an existing workspace into a new shared host
+
+- **Author:** AI coding assistant.
+- **Changes:** A blank hosted workspace can restore an encrypted backup during authorized admin setup. Existing credentials and trades carry over; sessions and GitHub tokens do not. No ongoing backup or replacement access was enabled on hosted deployments.
+- **Verification:** `npm test`, `npm run build` and `git diff --check`; mocked GitHub and isolated databases cover valid, invalid and cross-origin imports, existing credentials, and refusal after initialization.
+- **Open:** No production deployment or user database transfer was performed. Imports are not a merge of separate workspaces.
+
 ## 2026-12-08 — Open the shared workspace from the browser
 
 - **Author:** AI coding assistant.

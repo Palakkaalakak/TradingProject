@@ -364,6 +364,30 @@ test('GitHub restores one owner, member credentials and trades onto another loca
  assert.deepEqual(otherPC.env.DB.sql.prepare('PRAGMA foreign_key_check').all(),[]);
 });
 
+test('a new shared host imports existing accounts and trades without storing the GitHub token',async t=>{
+ const {machine,interact,credentials}=githubFixture(t);
+ const old=machine();await old.setup();const admin=await old.adminLogin();
+ const oldMember=await tokenOf(await old.register('portable'));
+ assert.equal((await old.post('work/trades',payload,oldMember)).status,201);
+ assert.equal((await interact(old,'save',admin)).status,200);
+ const hosted=fixture(), afterImport=fixture({DB:hosted.env.DB,BOOTSTRAP_KEY:undefined});
+ const restore=(f,setupKey,origin='https://test.example')=>f.request('github/restore',{method:'POST',origin,data:{...credentials,setupKey}});
+ assert.equal((await (await hosted.request('session')).json()).restoreAllowed,true);
+ assert.equal((await restore(afterImport,owner.setupKey)).status,404);
+ assert.equal((await restore(hosted,'wrong key')).status,403);
+ assert.equal((await restore(hosted,owner.setupKey,'https://other.example')).status,403);
+ assert.equal((await restore(hosted,owner.setupKey)).status,200);
+ assert.equal((await (await hosted.request('session')).json()).restoreAllowed,false);
+ assert.equal((await restore(hosted,owner.setupKey)).status,404);
+ assert.equal(hosted.env.DB.sql.prepare('SELECT COUNT(*) n FROM github_connection').get().n,0);
+ assert.equal((await afterImport.request('work/trades',{token:oldMember})).status,401);
+ const login=await afterImport.post('auth/login',{username:'portable',password:'passphrase of length'});
+ assert.equal(login.status,200);
+ const {trades}=await (await afterImport.request('work/trades',{token:await tokenOf(login)})).json();
+ assert.equal(trades.length,1);
+ assert.equal((await hosted.request('work/admin',{token:await hosted.adminLogin()})).status,200);
+});
+
 test('GitHub save detects stale remote versions and restore will not replace local edits',async t=>{
  const {machine,interact,puts,onWrite}=githubFixture(t);
  const first=machine(), second=machine();
