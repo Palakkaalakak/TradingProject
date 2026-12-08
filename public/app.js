@@ -10,6 +10,9 @@ const defaults={equity:50000,risk:1,allocation:20,width:5,fee:0,target:null,acce
 const initialState=()=>({view:'overview',user:null,watch:{},trades:[],plans:[],chain:null,legs:[],strategy:'Iron Condor',symbol:'SPY',settings:{...defaults},scenario:{iv:0,days:0,range:8,show:true},chainRange:4,mode:'auto',filter:'',group:'strategy'});
 const state=initialState();
 let workspaceReady=false, sessionToken=null;
+// The localhost launcher hands setup authorization to this document, never to browser storage.
+let localSetupKey=location.hostname==='127.0.0.1'?/^#local-setup=([a-f0-9]{64})$/.exec(location.hash)?.[1]:undefined;
+if(localSetupKey)history.replaceState(history.state,'',location.pathname+location.search);
 let chainJob=0, buildJob=0, toastTimer, activeChainKey=null;
 const browserChainCache=new Map();
 async function chainData(symbol,expiry){
@@ -61,7 +64,7 @@ async function githubConnectionDialog(){
 }
 async function githubDialog(initial=false){
  const status=await api('github/status');
- const explanation=initial?(state.localhost?'Recover the original accounts and trades on the designated workspace server.':'Import existing accounts and trades into this new shared workspace. This server will not save your GitHub token.'):'Save a version of all accounts and trading data, or pull the latest version before making changes on this PC.';
+ const explanation=initial?(state.localhost?'Restore the accounts and trades from your other PC. After restoring, sign in with your existing username and password.':'Import existing accounts and trades into this new shared workspace. This server will not save your GitHub token.'):'Save a version of all accounts and trading data, or pull the latest version before making changes on this PC.';
  const d=dialog('GitHub workspace backup',explanation,`${initial||!status.configured?githubHelp:'<p>Uses the saved GitHub token. GitHub receives only an encrypted backup.</p>'}
  ${status.repository?`<p>Linked to <b>${esc(status.repository)}</b> · ${status.dirty?'Local changes not saved to GitHub':'No unsaved local changes'}</p>`:''}
  ${!initial&&status.canReplace?'<p>Restoring here will replace the separately created local admin. This option is available only when there are no other users or trading records on this PC.</p>':''}
@@ -75,7 +78,9 @@ async function githubDialog(initial=false){
    if(!confirm('Replace the separately created local admin and settings with the GitHub workspace?'))return;
    body.replace=true;
   }
+  if(initial&&state.localhost&&localSetupKey)body.setupKey=localSetupKey;
   const result=await api(`github/${action}`,'POST',body);
+  if(initial)localSetupKey=undefined;
   d.close();d.replaceChildren();
   if(action==='restore'&&!result.unchanged){await switchWorkspace(null);toast('Workspace restored. Sign in with an existing account.');}
   else toast(result.unchanged?'Already up to date.':result.dirty?'Saved a backup. Newer local changes still need saving.':'Encrypted backup saved on GitHub.');
@@ -89,16 +94,17 @@ async function githubDialog(initial=false){
  });
  d.addEventListener('close',()=>{if(form.isConnected){if(form.elements.token)form.elements.token.value='';if(form.elements.setupKey)form.elements.setupKey.value='';form.elements.key.value='';}},{once:true});
 }
-const installationKey=()=>field('setupKey','Installation key','','password','required maxlength="512" autocomplete="off"');
+const installationKey=()=>state.localhost&&localSetupKey?'':field('setupKey','Installation key','','password','required maxlength="512" autocomplete="off"');
 function gate(mode,message=''){
  const register=mode==='register', setup=mode==='setup', pending=mode==='loading', unavailable=mode==='error';
  const title={github:'GitHub connection required',loading:'Connecting to Verdant',error:'Workspace unavailable',register:'Create an account',setup:'Set up admin access',signin:'Sign in to Verdant'}[mode];
  const passwordField=(name,label,fresh=false)=>field(name,label,'','password',`required minlength="12" maxlength="128" autocomplete="${fresh?'new-password':'off'}"`);
  const credentials=`${field('username',setup?'Your account username':'Username','','text',`required maxlength="${register||setup?48:254}" autocomplete="username" autocapitalize="none" spellcheck="false"`)}${passwordField('password',setup?'Your normal account password':'Password',setup||register)}`;
- const switcher=mode==='signin'?state.registration?btn('Create a paper account','register','quiet'):state.setupAllowed?btn('Admin setup','owner-setup','quiet'):'':btn('Back to sign in','signin','quiet');
- const intro=setup?'Create your normal account and one admin password for the shared workspace.':state.setup?'This workspace is not ready for sign-in. Contact the administrator.':'Access your private paper trading workspace for US stocks and options.';
+ const switcher=mode==='signin'?state.registration?btn('Create a paper account','register','quiet'):state.setupAllowed&&!state.localhost?btn('Admin setup','owner-setup','quiet'):'':setup&&state.localhost?'':btn('Back to sign in','signin','quiet');
+ const intro=setup?'Creating a new workspace? Choose your normal account password and a separate admin password.':state.setup?'This workspace is not ready for sign-in yet.':'Use your account password to sign in, or your workspace admin password to open Account controls.';
+ const restore=setup&&state.restoreAllowed?`<p>Already have an account on another PC? Restore its backup before creating anything new here.</p>${btn('Restore from GitHub','github-restore','outline')}`:'';
  const usernameTip=register||setup?'<p>New usernames use 3–48 letters, numbers, dots, underscores or hyphens and start with a letter or number.</p>':'';
- const content=mode==='github'?`<p role="alert">${esc(message)}</p>${state.user?.role==='admin'&&state.localhost?btn('Set or change GitHub token','github-connect','primary'):''}${btn('Try again','retry-session','outline')}${btn('Back to sign in','logout','quiet')}`:pending?'<p role="status">Connecting…</p>':unavailable?`<p role="alert">${esc(message)}</p>${btn('Try again','retry-session','outline')}`:`<p>${intro}</p>${message?`<p role="status">${esc(message)}</p>`:''}<form id="gate-form" autocomplete="off">${credentials}${setup?passwordField('adminPassword','Workspace admin password',true)+installationKey():''}${usernameTip}${setup&&state.localhost?githubHelp+githubFields():''}<p class="form-error" role="alert"></p><button class="btn primary" type="submit">${setup?'Finish setup':register?'Create account':'Sign in'}</button>${switcher}${setup&&state.restoreAllowed?btn('Restore from GitHub','github-restore','outline'):''}</form>`;
+ const content=mode==='github'?`<p role="alert">${esc(message)}</p>${state.user?.role==='admin'&&state.localhost?btn('Set or change GitHub token','github-connect','primary'):''}${btn('Try again','retry-session','outline')}${btn('Back to sign in','logout','quiet')}`:pending?'<p role="status">Connecting…</p>':unavailable?`<p role="alert">${esc(message)}</p>${btn('Try again','retry-session','outline')}`:`${restore}<p>${intro}</p>${message?`<p role="status">${esc(message)}</p>`:''}<form id="gate-form" autocomplete="off">${credentials}${setup?passwordField('adminPassword','Workspace admin password',true)+installationKey():''}${usernameTip}${setup&&state.localhost?githubHelp+githubFields():''}<p class="form-error" role="alert"></p><button class="btn primary" type="submit">${setup?'Finish setup':register?'Create account':'Sign in'}</button>${mode==='signin'&&!state.setup?'<button class="btn outline" type="submit" value="admin">Sign in as admin</button>':''}${switcher}</form>`;
  $('#shell').innerHTML=`<main class="gate"><section class="panel gate-card" aria-labelledby="gate-title"><div class="brand gate-brand"><span class="brand-icon">${icon('logo',23)}</span><span><b>verdant<span>.</span></b><small>TRADING WORKSPACE</small></span></div><h1 id="gate-title">${title}</h1>${content}<p class="gate-note"><span class="live-dot"></span> Paper mode · No live orders</p></section></main>`;
  const form=$('#gate-form');
  if(!form)return;
@@ -107,17 +113,18 @@ function gate(mode,message=''){
   if(busy||!form.isConnected||!form.reportValidity())return;
   busy=true;
   const body=Object.fromEntries(new FormData(form));
+  if(setup&&state.localhost&&localSetupKey)body.setupKey=localSetupKey;
   for(const control of form.elements)control.disabled=true;
   const error=$('.form-error',form);error.textContent='';
   try{
    const result=await api(`auth/${action}`,'POST',body);
-   if(setup){state.setup=false;state.setupAllowed=false;state.registration=true;state.restoreAllowed=false;gate('signin','Setup complete. For admin access, enter a target username and the workspace admin password, then press Enter twice quickly.');return;}
+   if(setup){localSetupKey=undefined;state.setup=false;state.setupAllowed=false;state.registration=true;state.restoreAllowed=false;gate('signin','Setup complete. To save an encrypted backup, sign in as admin and open Account controls → GitHub backup.');return;}
    sessionToken=result.token;await openWorkspace();
   }catch(err){
    error.textContent=err.message;for(const control of form.elements)control.disabled=false;busy=false;
   }
  }
- form.onsubmit=e=>{e.preventDefault();clearTimeout(pendingEnter);pendingEnter=null;void send(mode==='signin'?'login':mode);};
+ form.onsubmit=e=>{e.preventDefault();clearTimeout(pendingEnter);pendingEnter=null;void send(mode==='signin'?(e.submitter?.value==='admin'?'admin':'login'):mode);};
  if(mode==='signin'){
   form.addEventListener('input',()=>{clearTimeout(pendingEnter);pendingEnter=null;});
   form.addEventListener('keydown',e=>{
@@ -134,7 +141,14 @@ async function openWorkspace(){
  try{
   const session=await api('session');
   state.user=session.user;state.provider=session.provider;state.setup=session.setup;state.setupAllowed=session.setupAllowed;state.registration=session.registration;state.localhost=session.localhost;state.restoreAllowed=session.restoreAllowed;
-  if(!state.user){sessionToken=null;gate('signin');return;}
+  if(!state.user){
+   sessionToken=null;
+   if(!session.setupAllowed||!session.localhost)localSetupKey=undefined;
+   if(localSetupKey)gate('setup');
+   else if(session.setup&&session.localhost)gate('error','To set up or restore on this PC, close the launcher window and reopen Start Trading. Use the browser tab it opens.');
+   else gate('signin');
+   return;
+  }
   if(session.github){githubRequired(session.github);return;}
   state.settings={...defaults,...state.user.settings};
   await Promise.all([refreshWork(),api('market').then(r=>{state.watch=r.watch;})]);

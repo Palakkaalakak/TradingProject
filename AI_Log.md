@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-08 — Default to localhost and use GitHub for transfers
+
+- **Author:** AI coding assistant.
+- **Changes:** Normal Windows launch and update start the existing loopback database, ignoring stale shared-link configuration. First-run setup and restore receive a launcher-generated key without a terminal copy/paste. The app offers a visible admin sign-in button for backup and token recovery. The existing encrypted GitHub backup format and conflict checks are unchanged.
+- **Verification:** Unit/integration suite, production build and `git diff --check`; Chromium opened the real local D1 app through the normal launcher, verified that the key was removed from the address bar, and submitted the restore form to token validation. GitHub save and restore across two databases are exercised with mocked GitHub.
+- **Open:** Native Windows launch and writes to a real private GitHub repository were not tested. No user data was transferred.
+
 ## 2026-12-08 — Import an existing workspace into a new shared host
 
 - **Author:** AI coding assistant.

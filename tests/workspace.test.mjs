@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn,spawnSync} from 'node:child_process';
+import {spawnSync} from 'node:child_process';
+import {createServer} from 'node:net';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 import {DatabaseSync} from 'node:sqlite';
@@ -193,31 +194,18 @@ test('the upgrade keeps the existing admin password, accounts, trades and backup
  assert.equal(trades[0].id,'retained');
 });
 
-test('launcher opens a shared HTTPS URL and never defaults to the owner server',()=>{
- const env={...process.env,VERDANT_WORKSPACE_URL:''};
+test('startup defaults to localhost even with a stale shared URL environment setting', {timeout:8000}, async t=>{
+ const server=createServer();
+ server.listen(3000,'127.0.0.1');
+ await once(server,'listening');
+ t.after(()=>server.close());
+ const env={...process.env,VERDANT_WORKSPACE_URL:'https://old.example/'};
  const launch=(...args)=>spawnSync(process.execPath,['tools/launch.mjs','--no-browser',...args],{env,encoding:'utf8',timeout:5000});
- const remote=launch('--workspace-url=https://workspace.example/');assert.equal(remote.status,0);
- assert.match(remote.stdout,/Open the shared Verdant workspace at https:\/\/workspace\.example\//);
- assert.equal(launch('--workspace-url=http://workspace.example/').status,1);
- assert.match(launch('--setup-admin').stderr,/requires --owner-server/);
+ const normal=launch();assert.equal(normal.status,1);
+ assert.match(normal.stderr,/Port 3000 is already in use/);
+ assert.doesNotMatch(normal.stdout,/old\.example/);
+ assert.match(launch('--reset-access').stderr,/explicit --owner-server/);
  assert.match(readFileSync(new URL('../Update Trading.bat',import.meta.url),'utf8'),/call "Start Trading\.bat" %\*/);
-});
-
-test('unconfigured startup offers browser entry and only opens a shared HTTPS link', {timeout:8000}, async t=>{
- const child=spawn(process.execPath,['tools/launch.mjs','--no-browser'],{env:{...process.env,VERDANT_WORKSPACE_URL:''},stdio:['ignore','pipe','inherit']});
- t.after(()=>child.kill());
- const exited=once(child,'exit');
- const [output]=await once(child.stdout,'data',{signal:AbortSignal.timeout(3000)});
- const origin=output.toString().match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];assert.ok(origin);
- const entry=await fetch(origin);assert.equal(entry.status,200);
- assert.match(await entry.text(),/Open your trading workspace/);
- const submit=(url,source=origin)=>fetch(origin,{method:'POST',headers:{Origin:source},body:new URLSearchParams({url}),redirect:'manual'});
- assert.equal((await submit('https://workspace.example/','https://other.example')).status,403);
- assert.equal((await submit('https://user:password@workspace.example/')).status,400);
- assert.equal((await submit('http://workspace.example/')).status,400);
- const opened=await submit('https://workspace.example/trading');
- assert.equal(opened.status,303);assert.equal(opened.headers.get('location'),'https://workspace.example/trading');
- assert.deepEqual(await exited,[0,null]);
 });
 
 test('new accounts require a unique case-insensitive username, not an email',async()=>{
