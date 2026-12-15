@@ -3,7 +3,8 @@ export const watch = {SPY:['SPDR S&P 500 ETF',592.74,.84],QQQ:['Invesco QQQ Trus
 
 const benchmarks=['SPY','QQQ','IWM'];
 const quoteFields=['last','previousClose','changePct','open','high','low','bid','ask','volume','averageVolume','week52High','week52Low'];
-const unavailable='IB bridge is unavailable. Start Trading on the PC running IB Gateway or TWS.';
+const noLauncher='IB needs the local Trading launcher. Open http://127.0.0.1:3000 using Start Trading.bat on the PC running IB Gateway/TWS.';
+const unreachable='Trading could not reach its local IB supervisor. Close and reopen Start Trading.bat on this PC.';
 export const hasIB=env=>Boolean(/^\d{1,5}$/.test(env?.IB_BRIDGE_PORT??'')&&env?.IB_BRIDGE_SECRET);
 function observedQuote(q,symbol,entryTime){
  // Prefer the exchange trade timestamp; without it a server receipt is not evidence of a trade time.
@@ -25,15 +26,39 @@ export function simulated(symbol,expiry,now=Date.now()){
 }
 
 export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now(),pause=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- async function get(env,path,params={},timeout=3000){
-  if(!hasIB(env))throw Error(unavailable);
+ async function get(env,path,params={},timeout=3000,method='GET'){
+  if(!hasIB(env))throw Error(noLauncher);
   let response;
   try{response=await fetcher(`http://127.0.0.1:${env.IB_BRIDGE_PORT}/${path}?${new URLSearchParams(params)}`,{
-   headers:{Authorization:`Bearer ${env.IB_BRIDGE_SECRET}`},signal:AbortSignal.timeout(timeout),redirect:'error'
-  });}catch{throw Error(unavailable);}
-  const data=await response.json();
-  if(!response.ok)throw Object.assign(Error(data.error||unavailable),{providerStatus:response.status});
+   method,headers:{Authorization:`Bearer ${env.IB_BRIDGE_SECRET}`},signal:AbortSignal.timeout(timeout),redirect:'error'
+  });}catch{throw Error(unreachable);}
+  const data=await response.json().catch(()=>{throw Error(unreachable);});
+  if(!response.ok)throw Object.assign(Error(data.error||unreachable),{providerStatus:response.status});
   return data;
+ }
+ const shareCache=new Map();
+ async function yahooShare(symbol){
+  const hit=shareCache.get(symbol), checked=now();
+  if(hit&&checked<hit.until)return hit.quote;
+  let quote=null;
+  try{
+   const ticker=encodeURIComponent(symbol.replaceAll('.','-'));
+   const response=await fetcher(`https://query2.finance.yahoo.com/v8/finance/chart/${ticker}?interval=1d&range=1d`,{
+    headers:{Accept:'application/json','User-Agent':'Mozilla/5.0'},signal:AbortSignal.timeout(2000),redirect:'error'
+   });
+   if(response.ok){
+    const m=(await response.json())?.chart?.result?.[0]?.meta;
+    if(m?.currency==='USD'&&['EQUITY','ETF'].includes(m.instrumentType)&&Number.isFinite(m.regularMarketPrice)&&m.regularMarketPrice>0&&
+       Number.isFinite(m.regularMarketTime)&&m.regularMarketTime>0&&m.regularMarketTime*1000<=checked+60000){
+     quote={symbol,name:String(m.shortName||symbol).slice(0,100),price:m.regularMarketPrice,
+      change:Number.isFinite(m.regularMarketChangePercent)?m.regularMarketChangePercent:null,asOf:new Date(m.regularMarketTime*1000).toISOString(),
+      source:'Yahoo Finance',quality:checked-m.regularMarketTime*1000>1800000?'Last session / stale':'Indicative'};
+    }
+   }
+  }catch{/* A rate limit or outage must not delay or affect IB recovery. */}
+  if(shareCache.size>=128)shareCache.delete(shareCache.keys().next().value);
+  shareCache.set(symbol,{until:checked+(quote?60000:90000),quote});
+  return quote;
  }
  const demoCache=new Map();
  async function chain(env,symbol,expiry,{demo=false,focus=false,start,anchor,scan=false}={}){
@@ -48,6 +73,7 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
   return {...data,priced:data.rows.filter(o=>mid(o)!==null).length};
  }
  return {chain,
+  retry:env=>get(env,'retry',{},3500,'POST'),
   async scanChain(env,symbol,expiry,demo){
    let result=await chain(env,symbol,expiry,{demo,scan:true});
    for(let i=0;!demo&&i<6&&result.rows.filter(row=>row.delta!=null&&row.bid>0&&row.ask>=row.bid).length<4;i++){
@@ -56,11 +82,14 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
    if(!demo&&!(result.spot>0))throw Error('IB has not provided an underlying price.');
    return result;
   },
-  async market(env,demo=false){
-   const [status,quotes]=await Promise.all([get(env,'status',{},1000).catch(()=>({connected:false,status:hasIB(env)?'Disconnected':'Unavailable'})),
-    demo?{}:get(env,'quotes',{symbols:Object.keys(watch).join(','),cached:1},1000).catch(()=>({}))]);
-   return {ib:status,watch:Object.fromEntries(Object.entries(watch).map(([s,[name,demoPrice,demoChange]])=>{
-    const q=quotes[s];return [s,demo?[name,demoPrice,demoChange,'Simulated']:[q?.name||name,q?.spot??null,q?.changePct??null,q?.dataType]];
+  async market(env,demo=false,symbol='SPY'){
+   const [status,quotes]=await Promise.all([get(env,'status',{},2200).catch(error=>({connected:false,status:'Unavailable',detail:error.message})),
+    demo?{}:get(env,'quotes',{symbols:Object.keys(watch).join(','),cached:1},2200).catch(()=>({}))]);
+   const fallbacks=!demo&&!status.connected?Object.fromEntries((await Promise.all([...new Set([...Object.keys(watch).slice(0,6),symbol])].map(yahooShare))).filter(Boolean).map(q=>[q.symbol,q])):{};
+   return {ib:status,share:fallbacks[symbol]??null,watch:Object.fromEntries(Object.entries(watch).map(([s,[name,demoPrice,demoChange]])=>{
+    const q=quotes[s], fallback=fallbacks[s];
+    return [s,demo?[name,demoPrice,demoChange,'Simulated']:fallback?[fallback.name,fallback.price,fallback.change,`Yahoo Finance · ${fallback.quality}`,fallback.asOf]:
+     [q?.name||name,q?.spot??null,q?.changePct??null,q?.dataType]];
    }))};
   },
   async entryQuotes(env,symbol,effective,demo=false){

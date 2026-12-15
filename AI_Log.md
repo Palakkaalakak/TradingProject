@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-15 — Recover the IB bridge and display share quotes during outages
+
+- **Author:** AI coding assistant.
+- **Changes:** The localhost launcher now keeps a stable, authenticated IB supervisor endpoint while Python starts or restarts. Startup checks the interpreter, imports, timezone data, and dependency installation; Retry can retry bridge setup or wake Gateway/TWS socket probing without waiting for reconnect backoff. The UI reports launcher, bridge, and broker socket failures separately. Yahoo Finance, without a token, supplies indicative regular-session share prices for the watchlist and selected symbol only when IB is offline. No Yahoo data is used for options, fundamentals, history, replay, or ledger snapshots.
+- **Verification:** Node and Python suites, production build, `git diff --check`, Chromium retry/fallback with mocked quotes, and a Workerd request through the real launcher supervisor and Python process to a deliberately closed IB port. A direct Yahoo chart request returned actual public equity metadata.
+- **Open:** The user's logged-in IB session and native Windows launcher were not available for testing. Yahoo can rate-limit the anonymous endpoint.
+
 ## 2026-12-15 — IB Gateway quotes, options, and fundamentals
 
 - **Author:** AI coding assistant.

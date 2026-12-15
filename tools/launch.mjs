@@ -2,11 +2,10 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { createInterface } from 'node:readline';
-import { watch } from '../src/market.js';
+import { serveIB } from './ib-launcher.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const host = '127.0.0.1';
@@ -88,51 +87,6 @@ async function machineKey() {
   return key;
 }
 
-async function startIB(){
-  const venv=join(root,'.wrangler','ib-venv');
-  const python=join(venv,windows?'Scripts':'bin',windows?'python.exe':'python');
-  const requirements=join(root,'tools','ib-requirements.txt');
-  const fingerprint=createHash('sha256').update(await readFile(requirements)).digest('hex');
-  const marker=join(venv,'.requirements');
-  const ibEnv={...env,PYTHONDONTWRITEBYTECODE:'1',PIP_DISABLE_PIP_VERSION_CHECK:'1',PIP_NO_CACHE_DIR:'1'};
-  const run=(program,args)=>done(spawn(program,args,{cwd:root,stdio:'inherit',env:ibEnv,windowsHide:true}));
-  if(!await access(python).then(()=>true,()=>false)){
-    const candidates=windows?[['py',['-3']],['python',[]]]:[['python3',[]]];
-    let success=false;
-    for(const [program,args] of candidates){
-      const result=await run(program,[...args,'-m','venv',venv]).catch(()=>null);
-      if(result?.code===0){success=true;break;}
-    }
-    if(!success)throw Error('Install Python 3.10+ with venv support to use IB data.');
-  }
-  if(await readFile(marker,'utf8').catch(()=>'')!==fingerprint){
-    console.log('Installing the local IB Gateway bridge dependencies (first run only)...');
-    const result=await run(python,['-m','pip','install','-r',requirements]);
-    if(result.code!==0)throw Error('Could not install the IB Gateway bridge dependencies.');
-    await writeFile(marker,fingerprint);
-  }
-  const secret=randomBytes(32).toString('hex');
-  const paths=[env.IB_VMI_CACHE,env.VMI_DATA_DIR&&resolve(env.VMI_DATA_DIR,'cache','cache.sqlite')];
-  if(!paths.some(Boolean)){
-    paths.push(resolve(root,'..','VMIProject','data','cache','cache.sqlite'),resolve(root,'..','vmiproject','data','cache','cache.sqlite'));
-  }
-  let vmiCache;
-  for(const path of paths.filter(Boolean))if(await access(path).then(()=>true,()=>false)){vmiCache=path;break;}
-  const bridge=spawn(python,['-u',join(root,'tools','ib-gateway.py')],{
-    cwd:root,stdio:['ignore','pipe','inherit'],windowsHide:true,
-    env:{...ibEnv,VERDANT_IB_TOKEN:secret,VERDANT_IB_WATCH:Object.keys(watch).join(','),IB_VMI_CACHE:vmiCache||''}
-  });
-  const lines=createInterface({input:bridge.stdout});
-  const startup=await new Promise(resolve=>{
-    const finish=value=>{clearTimeout(timer);lines.close();resolve(value);};
-    const timer=setTimeout(()=>finish(null),5000);
-    lines.once('line',line=>finish(/^\d{1,5}$/.test(line)?line:null));
-    bridge.once('error',()=>finish(null));bridge.once('exit',()=>finish(null));
-  });
-  if(!startup){bridge.kill();throw Error('The local IB Gateway bridge failed to start.');}
-  return {bridge,bindings:['--binding',`IB_BRIDGE_PORT=${startup}`,'--binding',`IB_BRIDGE_SECRET=${secret}`]};
-}
-
 async function serve(ibBindings=[]) {
   const setupKey = randomBytes(32).toString('hex');
   const bindings = ['--binding', 'VERDANT_LOCAL_SETUP=1', '--binding', `VERDANT_MACHINE_KEY=${await machineKey()}`, '--binding', `BOOTSTRAP_KEY=${setupKey}`];
@@ -180,10 +134,8 @@ try {
     if (code !== 0) throw new Error('Access reset failed. See the database output above.');
     console.log('All local accounts, admin setup and trading records were deleted.');
   }
-  const ib=await startIB().catch(error=>{console.warn(`IB data unavailable: ${error.message}`);return null;});
-  const stopBridge=()=>ib?.bridge.kill();
-  process.once('exit',stopBridge);
-  try{await serve(ib?.bindings);}finally{stopBridge();process.removeListener('exit',stopBridge);}
+  const ib=await serveIB(root,env);
+  try{await serve(ib.bindings);}finally{await ib.close();}
 } catch (error) {
   console.error(`Trading startup: ${error.message}`);
   process.exitCode = 1;

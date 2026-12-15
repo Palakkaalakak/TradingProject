@@ -111,12 +111,17 @@ class Gateway:
         self.focus_until = 0
         self.connected = False
         self.status = 'Connecting'
+        self.detail = 'Checking IB Gateway/TWS socket ports.'
+        self.retry_event = asyncio.Event()
+        self.client_conflict = False
         self.fund_retry = 0
         self.generation = 0
         self.ib.errorEvent += self.on_error
         self.ib.disconnectedEvent += self.drop
 
     def on_error(self, req_id, code, message, contract):
+        if code == 326:
+            self.client_conflict = True
         if code == 1100:
             self.drop()
             # Reconnect the client too, so subscriptions lost at the farm are always recreated.
@@ -127,32 +132,64 @@ class Gateway:
     def drop(self):
         self.connected = False
         self.status = 'Disconnected'
+        self.detail = 'IB Gateway/TWS disconnected; retrying automatically.'
         self.lines.clear()
         self.core.clear()
         self.errors.clear()
         self.focus.clear()
         self.generation += 1
 
+    def connection_status(self):
+        return dict(connected=self.connected, status=self.status, detail=self.detail)
+
+    def retry(self):
+        if not self.connected:
+            self.retry_event.set()
+            if self.status != 'Connecting':
+                self.status = 'Connecting'
+                self.detail = 'Retrying the IB Gateway/TWS socket.'
+        return self.connection_status()
+
+    async def wait_for_retry(self, delay):
+        try:
+            await asyncio.wait_for(self.retry_event.wait(), delay)
+        except (TimeoutError, asyncio.TimeoutError):
+            pass
+        self.retry_event.clear()
+
     async def run(self, host, ports, client_id):
         backoff = 1
         while True:
             if not self.ib.isConnected():
                 self.status = 'Connecting'
+                self.detail = 'Checking IB Gateway/TWS socket ports.'
+                timed_out = False
+                self.client_conflict = False
                 for port in ports:
                     try:
-                        await self.ib.connectAsync(host, port, clientId=client_id, timeout=2, readonly=True, fetchFields=0)
+                        await self.ib.connectAsync(host, port, clientId=client_id, timeout=3, readonly=True, fetchFields=0)
                         self.ib.reqMarketDataType(self.market_type)
                         self.connected, self.status = True, 'Connected'
+                        self.detail = f'Connected to IB Gateway/TWS on port {port}. Live or delayed quotes depend on your IB subscriptions.'
                         backoff = 1
                         asyncio.create_task(self.warm())
                         break
-                    except Exception:
+                    except Exception as error:
+                        timed_out |= isinstance(error, (TimeoutError, asyncio.TimeoutError))
                         self.ib.disconnect()
                 else:
                     self.status = 'Disconnected'
-                    await asyncio.sleep(backoff)
+                    checked = ', '.join(map(str, ports))
+                    if self.client_conflict:
+                        self.detail = f'IB client ID {client_id} is already in use. Set a different positive IB_CLIENT_ID and restart Trading.'
+                    elif timed_out:
+                        self.detail = f'IB socket handshake timed out (ports {checked}). Check for an API permission prompt and allow this PC in Gateway/TWS.'
+                    else:
+                        self.detail = f'No IB socket accepted the connection (ports {checked}). Enable the socket API and check its port; set IB_PORT for a custom port.'
+                    await self.wait_for_retry(backoff)
                     backoff = min(15, backoff * 2)
-            await asyncio.sleep(1)
+                    continue
+            await self.wait_for_retry(1)
 
     async def warm(self):
         await self.quotes(self.watch)
@@ -369,7 +406,7 @@ class Gateway:
                         except Exception:
                             pass  # Optional ratios never discard valid statements.
                         return dict(source='IBKR Gateway · LSEG', data=ratios, statements=statements)
-                except TimeoutError:
+                except (TimeoutError, asyncio.TimeoutError):
                     self.fund_retry = clock.monotonic() + 21600
                 except Exception as error:
                     if '10358' in str(error) or 'not allowed' in str(error).lower():
@@ -453,7 +490,9 @@ async def serve():
         symbol = q.get('symbol', 'SPY')
         try:
             if route == 'status':
-                return web.json_response(dict(connected=gateway.connected, status=gateway.status))
+                return web.json_response(gateway.connection_status())
+            if route == 'retry' and request.method == 'POST':
+                return web.json_response(gateway.retry())
             if not SYMBOL.fullmatch(symbol):
                 raise ValueError('Invalid ticker symbol.')
             if route == 'quotes':
@@ -479,6 +518,7 @@ async def serve():
 
     app = web.Application()
     app.router.add_get('/{route}', handle)
+    app.router.add_post('/{route:retry}', handle)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     try:

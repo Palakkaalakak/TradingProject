@@ -49,7 +49,13 @@ const sync=githubWorkspace({query,fail,connection});
 installAuth(app,{query,json,ok,fail,connection,sync});
 installGithubSync(app,{query,json,fail,connection,sync,validBootstrap});
 const {portfolio,archive}=installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market});
-app.get('/api/market',async c=>c.json(await market.market(c.env,c.req.query('mode')==='demo')));
+app.post('/api/market/retry',async c=>{
+ try{return c.json(await market.retry(c.env));}catch(error){throw fail(error.message,503);}
+});
+app.get('/api/market',async c=>{
+ const symbol=c.req.query('symbol')??'SPY';ok(validSymbol(symbol),'Invalid symbol.');
+ return c.json(await market.market(c.env,c.req.query('mode')==='demo',symbol));
+});
 app.get('/api/fundamentals',async c=>{
  const symbol=c.req.query('symbol');ok(validSymbol(symbol),'Invalid symbol.');
  try{return c.json(await market.fundamentals(c.env,symbol));}catch(error){throw fail(error.message,503);}

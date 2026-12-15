@@ -78,7 +78,7 @@ export function installAuth(app,{query,json,ok,fail,connection,sync}){
   await requireConnection(c);await next();
   if(localWorkspace(c)&&c.req.path.startsWith('/api/work/')&&c.res.ok&&!['GET','HEAD'].includes(c.req.method))await sync.published(c);
  };
- for(const path of ['/api/market','/api/chain','/api/fundamentals','/api/work/*'])app.use(path,requireAccount);
+ for(const path of ['/api/market','/api/market/retry','/api/chain','/api/fundamentals','/api/work/*'])app.use(path,requireAccount);
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
   let github=null;

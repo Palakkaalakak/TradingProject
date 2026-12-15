@@ -85,6 +85,39 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(1, ib.cancelled)
         self.assertEqual(ib.requests.count('OPT'), 1)
 
+    async def test_retry_wakes_socket_probe_without_restarting_bridge(self):
+        class LateGateway(MockIB):
+            ready = False
+            attempts = 0
+
+            def isConnected(self):
+                return self.ready and self.attempts >= 2
+
+            async def connectAsync(self, host, port, **kwargs):
+                self.attempts += 1
+                if not self.ready:
+                    raise ConnectionRefusedError()
+
+            def reqMarketDataType(self, mode):
+                pass
+
+        ib = LateGateway()
+        gateway = Gateway(ib, [])
+        task = asyncio.create_task(gateway.run('127.0.0.1', [4002], 71))
+        try:
+            await asyncio.sleep(.02)
+            self.assertIn('4002', gateway.connection_status()['detail'])
+            self.assertEqual(ib.attempts, 1)
+            ib.ready = True
+            self.assertEqual(gateway.retry()['status'], 'Connecting')
+            await asyncio.sleep(.05)
+            self.assertTrue(gateway.connection_status()['connected'])
+            self.assertEqual(ib.attempts, 2)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
     async def test_vmi_fallback_and_gateway_statements(self):
         with TemporaryDirectory(dir='.wrangler') as tmp:
             path = Path(tmp) / 'cache.sqlite'

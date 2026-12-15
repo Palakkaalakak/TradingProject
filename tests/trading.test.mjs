@@ -76,7 +76,7 @@ test('IB read paths preserve incremental ticks; outages never fall back to simul
  assert.equal((await client.chain(env,'SPY',date,{start:20,focus:true})).priced,0);
  assert.equal((await client.chain(env,'SPY',date,{start:20,focus:true})).priced,1);
  await assert.rejects(client.chain(env,'SPY',date,{start:20,focus:true}),/disconnected/);
- await assert.rejects(client.chain({},'SPY'),/bridge is unavailable/);
+ await assert.rejects(client.chain({},'SPY'),/needs the local Trading launcher/);
  const state=await client.market(env);assert.equal(state.ib.connected,true);
  assert.deepEqual(state.watch.SPY.slice(1),[525,0,'Live']);
  const missing=await client.market({});assert.equal(missing.ib.connected,false);assert.equal(missing.watch.SPY[1],null);
@@ -88,4 +88,35 @@ test('measured demo cold/warm matrix: all symbols and all expirations',async t=>
  for(const symbol of Object.keys(watch)){const initial=await client.chain(null,symbol,undefined,{demo:true});for(const expiry of initial.dates){let start=performance.now();const a=await client.chain(null,symbol,expiry,{demo:true});cold.push(performance.now()-start);start=performance.now();const b=await client.chain(null,symbol,expiry,{demo:true});warm.push(performance.now()-start);assert.equal(a.cache,'miss');assert.equal(b.cache,'hit');assert.ok(a.rows.length>=36);}}
  assert.ok(Math.max(...cold)<60000);assert.ok(warm.reduce((a,b)=>a+b)<cold.reduce((a,b)=>a+b));
  t.diagnostic(`${cold.length} symbol-expiry pairs; cold max ${Math.max(...cold).toFixed(2)} ms; warm max ${Math.max(...warm).toFixed(2)} ms (in-process)`);
+});
+
+test('Yahoo is keyless, cached, stock-display-only and stops when IB reconnects',async()=>{
+ const env={IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'};
+ let connected=false,yahoo=[];
+ const client=marketClient({now:()=>now,fetcher:async (url,options)=>{
+  const u=new URL(url);
+  if(u.host==='query2.finance.yahoo.com'){
+   assert.equal(options.headers.Authorization,undefined);
+   yahoo.push(u.pathname);
+   return Response.json({chart:{result:[{meta:{regularMarketPrice:112,regularMarketTime:now/1000-3600,
+    currency:'USD',instrumentType:'EQUITY',regularMarketChangePercent:.5}}]}});
+  }
+  if(u.pathname==='/status')return Response.json({connected,status:connected?'Connected':'Disconnected'});
+  if(u.pathname==='/retry'){assert.equal(options.method,'POST');connected=true;return Response.json({connected});}
+  if(u.pathname==='/quotes')return Response.json(connected?{SPY:{spot:115,dataType:'Live'}}:{});
+  return Response.json({error:'IB disconnected.'},{status:503});
+ }});
+ const offline=await client.market(env,false,'BRK.B');
+ assert.equal(offline.share.price,112);assert.equal(offline.share.source,'Yahoo Finance');assert.match(offline.share.quality,/stale/);
+ assert.equal(offline.watch.SPY[1],112);assert.ok(yahoo.some(path=>path.endsWith('/BRK-B')));
+ const count=yahoo.length;
+ await assert.rejects(client.chain(env,'SPY'),/IB disconnected/);
+ await assert.rejects(client.history(env,'SPY',date,date),/IB disconnected/);
+ await assert.rejects(client.fundamentals(env,'SPY'),/IB disconnected/);
+ assert.equal((await client.entryQuotes(env,'SPY',new Date(now).toISOString())).security.last,null);
+ assert.equal((await client.market(env,true,'SPY')).share,null);
+ await client.market(env,false,'BRK.B');assert.equal(yahoo.length,count);
+ assert.equal((await client.retry(env)).connected,true);
+ const recovered=await client.market(env,false,'BRK.B');
+ assert.equal(recovered.share,null);assert.equal(recovered.watch.SPY[1],115);assert.equal(yahoo.length,count);
 });
