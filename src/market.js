@@ -32,7 +32,7 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
    headers:{Authorization:`Bearer ${env.IB_BRIDGE_SECRET}`},signal:AbortSignal.timeout(timeout),redirect:'error'
   });}catch{throw Error(unavailable);}
   const data=await response.json();
-  if(!response.ok)throw Error(data.error||unavailable);
+  if(!response.ok)throw Object.assign(Error(data.error||unavailable),{providerStatus:response.status});
   return data;
  }
  const demoCache=new Map();

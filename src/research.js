@@ -1,4 +1,5 @@
 import {normalizedBars,optionScan,priceScan,scanStart} from '../public/research.js';
+import {MAX_SYMBOLS,profiles,priceProfiles,scanSetups} from '../public/setups.js';
 
 export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market}){
  const timestamp=()=>new Date().toISOString();
@@ -10,26 +11,33 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   return row.id;
  }
  app.get('/api/work/collections',async c=>{
-  const {results}=await query(c,'SELECT id,kind,name,symbols FROM collections WHERE account=? ORDER BY kind,name',uid(c)).all();
-  return c.json({collections:results.map(r=>({...r,symbols:JSON.parse(r.symbols)}))});
+  const {results}=await query(c,'SELECT id,kind,name,symbols,scan_profiles FROM collections WHERE account=? ORDER BY kind,name',uid(c)).all();
+  return c.json({collections:results.map(({scan_profiles,...r})=>({...r,symbols:JSON.parse(r.symbols),profiles:JSON.parse(scan_profiles)}))});
  });
  async function writeCollection(c,id){
   const b=await json(c),name=typeof b.name==='string'?b.name.trim():'', account=uid(c);
-  const current=id&&await query(c,'SELECT kind FROM collections WHERE id=? AND account=?',id,account).first();
+  const current=id&&await query(c,'SELECT kind,scan_profiles FROM collections WHERE id=? AND account=?',id,account).first();
   if(id&&!current)throw fail('Collection not found.',404);
   const kind=current?.kind??b.kind;
   ok(name&&name.length<=64&&['portfolio','watchlist'].includes(kind),'Enter a name of up to 64 characters.');
   const symbols=kind==='portfolio'?[]:b.symbols;
-  ok(Array.isArray(symbols)&&symbols.length<=24&&symbols.every(validSymbol),'Enter up to 24 valid symbols.');
-  const encoded=JSON.stringify([...new Set(symbols)]), result=id??crypto.randomUUID();
+  ok(Array.isArray(symbols)&&symbols.length<=MAX_SYMBOLS&&symbols.every(validSymbol),`Enter up to ${MAX_SYMBOLS} valid symbols.`);
+  const tags=kind==='watchlist'?(b.profiles??JSON.parse(current?.scan_profiles??'[]')):[];
+  ok(Array.isArray(tags)&&tags.length<=profiles.length&&tags.every(tag=>profiles.some(p=>p.id===tag)),'Choose supported strategy profiles.');
+  const encoded=JSON.stringify([...new Set(symbols)]), selected=JSON.stringify([...new Set(tags)]), result=id??crypto.randomUUID();
   try{
-   if(id)await query(c,'UPDATE collections SET name=?,symbols=? WHERE id=? AND account=?',name,encoded,id,account).run();
-   else await query(c,'INSERT INTO collections VALUES (?,?,?,?,?)',result,account,kind,name,encoded).run();
+   if(id)await query(c,'UPDATE collections SET name=?,symbols=?,scan_profiles=? WHERE id=? AND account=?',name,encoded,selected,id,account).run();
+   else await query(c,'INSERT INTO collections(id,account,kind,name,symbols,scan_profiles) VALUES (?,?,?,?,?,?)',result,account,kind,name,encoded,selected).run();
   }catch(error){if(unique(error))throw fail('A collection already has this name.',409);throw error;}
   return c.json({id:result},id?200:201);
  }
  app.post('/api/work/collections',c=>writeCollection(c,null));
  app.put('/api/work/collections/:id',c=>writeCollection(c,c.req.param('id')));
+ app.delete('/api/work/collections/:id',async c=>{
+  const r=await query(c,"DELETE FROM collections WHERE id=? AND account=? AND kind='watchlist'",c.req.param('id'),uid(c)).run();
+  if(!r.meta.changes)throw fail('Watchlist not found.',404);
+  return c.json({ok:true});
+ });
  app.put('/api/work/trades/:id/portfolio',async c=>{
   const b=await json(c), value=await portfolio(c,b.portfolio);
   const r=await query(c,'UPDATE trades SET portfolio=? WHERE id=? AND account=?',value,c.req.param('id'),uid(c)).run();
@@ -75,20 +83,23 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   const b=await json(c);
   ok(validSymbol(b.symbol)&&['price','options','both'].includes(b.kind)&&(!b.expiry||validDate(b.expiry)),'Choose a valid symbol, screen and expiration.');
   ok(b.bars==null||Array.isArray(b.bars)&&b.bars.length<=500,'Supply up to 500 daily bars.');
+  const ids=b.profiles??priceProfiles.map(p=>p.id), filter=b.filter??'focused', lookback=b.lookback??1;
+  ok(Array.isArray(ids)&&ids.length<=priceProfiles.length&&ids.every(id=>priceProfiles.some(p=>p.id===id))&&['focused','broad'].includes(filter)&&[1,3,5,10].includes(lookback),'Invalid scanner filters.');
   const result={symbol:b.symbol};
   await Promise.all([
    b.kind!=='options'&&(async()=>{
     try{
      const day=dayNY(), records=b.bars??await market.history(c.env,b.symbol,scanStart(day),day), bars=normalizedBars(records,day);
      if(bars.length<2)throw Error('At least two completed weekday bars are required.');
-     result.price={source:b.bars?'User-supplied bars':'IBKR daily bars',asOf:bars.at(-1).date,hits:priceScan(bars),bars:bars.slice(-50)};
-    }catch(error){result.price={error:error.message};}
+     const asOf=bars.at(-1).date;
+     result.price={source:b.bars?'User-supplied bars':'IBKR daily bars',asOf,stale:!b.bars&&Date.parse(day)-Date.parse(asOf)>5*86400000,hits:priceScan(bars),...scanSetups(bars,{ids,mode:filter,lookback}),bars:bars.slice(-50)};
+    }catch(error){result.price={error:error.message,retryable:error.providerStatus===429||error.providerStatus>=500,throttled:error.providerStatus===429};}
    })(),
    b.kind!=='price'&&(async()=>{
     try{
      const chain=await market.scanChain(c.env,b.symbol,b.expiry,b.mode==='demo');
      result.options={expiry:chain.expiry,asOf:chain.asOf,source:chain.source,spot:chain.spot,stale:Boolean(chain.stale),...optionScan(chain)};
-    }catch(error){result.options={error:error.message};}
+    }catch(error){result.options={error:error.message,retryable:error.providerStatus===429||error.providerStatus>=500,throttled:error.providerStatus===429};}
    })()
   ]);
   return c.json(result);

@@ -13,7 +13,7 @@ function database({legacy=false,beforeReset=false}={}){
  const sql=new DatabaseSync(':memory:');
  for(const file of ['0001_initial.sql','0002_workspace.sql'])migrate(sql,file);
  if(!legacy)for(const file of ['0003_usernames.sql','0004_owner_password.sql','0005_github_sync.sql','0006_dual_admin_fresh_start.sql','0007_github_connection.sql'])migrate(sql,file);
- if(!legacy){migrate(sql,'0008_single_admin_password.sql');if(!beforeReset)migrate(sql,'0009_local_account_reset.sql');}
+ if(!legacy){migrate(sql,'0008_single_admin_password.sql');if(!beforeReset){migrate(sql,'0009_local_account_reset.sql');migrate(sql,'0010_watchlist_profiles.sql');}}
  return {sql,prepare(text){const stmt=sql.prepare(text);return {bind(...args){return {first:()=>stmt.get(...args)||null,all:()=>({results:stmt.all(...args)}),run:()=>({meta:stmt.run(...args)}),batch:()=>/^SELECT /i.test(text)?{results:stmt.all(...args)}:{meta:stmt.run(...args)}};}};},batch(stmts){sql.exec('BEGIN');try{const results=stmts.map(s=>s.batch());sql.exec('COMMIT');return results;}catch(e){sql.exec('ROLLBACK');throw e;}}};
 }
 const owner={username:'owner',password:'owner normal passphrase',first:'installation first passphrase',second:'installation second passphrase',setupKey:'installation key for tests'};
@@ -309,6 +309,24 @@ test('collections isolate portfolios, and archived chains retain contracts, orig
  const scan=await post('work/scan',{symbol:'SPY',kind:'both',mode:'demo'},member);assert.equal(scan.status,200);
  const data=await scan.json();assert.ok(data.price.error);assert.equal(data.options.source,'Simulated');assert.deepEqual(data.options.candidates,[]);
 });
+
+test('strategy watchlists round-trip, accept a full universe and remain workspace-isolated',async()=>{
+ const {request,post,register,setup}=fixture();await setup();
+ const member=await tokenOf(await register('member')), other=await tokenOf(await register('other'));
+ const symbols=Array.from({length:510},(_,n)=>`T${n}`), profiles=['sweep','base','options'];
+ const response=await post('work/collections',{kind:'watchlist',name:'Combined',symbols,profiles},member);
+ assert.equal(response.status,201);const {id}=await response.json();
+ const get=async token=>(await (await request('work/collections',{token})).json()).collections;
+ assert.deepEqual(await get(member),[{id,kind:'watchlist',name:'Combined',symbols,profiles}]);
+ assert.deepEqual(await get(other),[]);
+ assert.equal((await request(`work/collections/${id}`,{method:'DELETE',token:other})).status,404);
+ assert.equal((await request(`work/collections/${id}`,{method:'PUT',token:member,data:{name:'Invalid',symbols,profiles:['unknown']}})).status,400);
+ assert.equal((await request(`work/collections/${id}`,{method:'PUT',token:member,data:{name:'Renamed',symbols}})).status,200);
+ assert.deepEqual((await get(member))[0].profiles,profiles);
+ assert.equal((await request(`work/collections/${id}`,{method:'DELETE',token:member})).status,200);
+ assert.deepEqual(await get(member),[]);
+});
+
 
 function githubFixture(t,{isPrivate=true}={}){
  let file=null, puts=0, rejectWrites=false;

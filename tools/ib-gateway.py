@@ -38,9 +38,14 @@ def iso(value=None):
     return (value or datetime.now(timezone.utc)).isoformat(timespec='milliseconds')
 
 
+class PacingError(ValueError):
+    pass
+
+
 class Cache:
     """Bounded metadata/results cache with single-flight async loads, including short negative caching."""
-    def __init__(self):
+    def __init__(self, limit=256):
+        self.limit = limit
         self.entries = OrderedDict()
         self.jobs = {}
 
@@ -66,7 +71,7 @@ class Cache:
                     value = ValueError('IB could not provide this data. Check Gateway and market data permissions.')
                 self.entries[key] = (clock.monotonic() + (5 if isinstance(value, ValueError) else ttl), value)
                 self.entries.move_to_end(key)
-                if len(self.entries) > 256:
+                if len(self.entries) > self.limit:
                     self.entries.popitem(last=False)
                 return value
 
@@ -97,6 +102,7 @@ class Gateway:
         self.max_lines = max_lines
         self.market_type = market_type
         self.cache = Cache()
+        self.history_cache = Cache(650)
         self.lines = OrderedDict()
         self.errors = {}
         self.stock_details = {}
@@ -334,13 +340,18 @@ class Gateway:
                 raise ValueError('Select a history range of up to 20 years.')
             duration = f'{days} D' if days <= 365 else f'{math.ceil(days / 365)} Y'
             c = (await self.stock(symbol)).contract
-            bars = await self.ib.reqHistoricalDataAsync(c, datetime.combine(hi, time(23, 59), NY), duration,
-                                                        '1 day', 'TRADES', True, timeout=8)
+            try:
+                bars = await self.ib.reqHistoricalDataAsync(c, datetime.combine(hi, time(23, 59), NY), duration,
+                                                            '1 day', 'TRADES', True, timeout=8)
+            except Exception as error:
+                if 'pacing' in str(error).lower():
+                    raise PacingError('IB historical data pacing limit reached. Wait before retrying.') from error
+                raise
             if not bars:
                 raise ValueError('IB returned no daily bars. Check historical data permissions.')
             return [dict(date=str(b.date), open=number(b.open), high=number(b.high), low=number(b.low),
                          close=number(b.close), volume=number(b.volume)) for b in bars if lo <= b.date <= hi]
-        return await self.cache.get(('history', symbol, start, end), 300, load)
+        return await self.history_cache.get((symbol, start, end), 900, load)
 
     async def fundamentals(self, symbol, cache_path):
         async def load():
@@ -461,6 +472,8 @@ async def serve():
             else:
                 return web.json_response({'error': 'Not found.'}, status=404)
             return web.json_response(data)
+        except PacingError as error:
+            return web.json_response({'error': str(error)}, status=429)
         except (KeyError, ValueError) as error:
             return web.json_response({'error': str(error)}, status=503)
 

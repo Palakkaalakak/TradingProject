@@ -5,9 +5,16 @@ Add a dated entry here in the same change set as every contribution. Newest entr
 ## 2026-12-15 — IB Gateway quotes, options, and fundamentals
 
 - **Author:** AI coding assistant.
-- **Changes:** Removed the Tradier integration from market watch, entry snapshots, option chains, scanner, and daily-bar replay. The launcher now starts a read-only IB bridge, with reconnect, warm stock/option subscriptions, cached contract discovery, a capped line pool, and paged strike windows. The browser continuously refreshes visible quotes without replacing active search input, labels IB connection and feed state separately, and never silently falls back to simulation. Fundamentals follow VMI's Gateway-first / IB Fundamentals Explorer-cache fallback. No database reset, account sync change, or broker order routing.
+- **Changes:** Removed the Tradier integration from market watch, entry snapshots, option chains, scanner, and daily-bar replay. The launcher now starts a read-only IB bridge, with reconnect, warm stock/option subscriptions, cached contract discovery, a capped line pool, and paged strike windows. The browser continuously refreshes visible quotes without replacing active search input, labels IB connection and feed state separately, and never silently falls back to simulation. Fundamentals follow VMI's Gateway-first / IB Fundamentals Explorer-cache fallback. Integrated the concurrently added watchlist/profile scanner with IB historical bars and retained its pacing, profile filters, and uploaded-bar path. No data reset or broker order routing.
 - **Verification:** Node suite, production build, `git diff --check`, Python bridge tests with mock IB streams and a fixture VMI cache, Chromium desktop/mobile smoke with mock ticks and reconnect, and a Workerd-to-real-loopback-bridge check (authorized disconnected status and unauthorized rejection).
 - **Open:** No logged-in IB session, populated user VMI cache, real market data latency or entitlement coverage, or native Windows launch was verified here. IB determines which quotes and Greeks it publishes; blank fields are not fabricated.
+
+## 2026-12-15 — Strategy watchlists and full-universe research scanner
+
+- **Author:** AI coding assistant.
+- **Changes:** Added course-linked playbooks and a tagged watchlist builder, union/intersection, duplication, deletion and scan prefill. Expanded daily scans to manual lists, saved lists and the dated 503-symbol S&P 500 snapshot. Added focused rules, broad prefilters, indicator/strategy controls, progress, stop/resume/retry, evidence, exports and watchlist/paper-ticket handoffs. Migration 0010 and GitHub backup handling preserve strategy tags. The three course references already existed; no duplicate upload was added.
+- **Verification:** All 38 tests, production build, `git diff --check` and isolated local D1 migration. Five Chromium fidelity views covered strategy search/keyboard focus, combined watchlists, index/sector setup, uploaded-bar evidence/export, and mobile shortlist/ticket navigation. A separate mocked-provider pass verified all 503 tickers, stop/resume and retry.
+- **Open:** No real Tradier token was used for a full-index scan. Focused signals approximate selected daily-bar rules rather than reproducing all visual/context criteria. The index snapshot needs periodic refresh; older PC clients must update before reading backups newly written with strategy tags.
 
 ## 2026-12-08 — Localhost reset, keyboard-only administration, and keyless GitHub sync
 

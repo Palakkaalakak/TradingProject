@@ -47,7 +47,8 @@ export function normalizedBars(rows,before){
   const prices=['open','high','low','close'].map(k=>typeof row[k]==='number'||typeof row[k]==='string'&&row[k].trim()?+row[k]:NaN);
   const [open,high,low,close]=prices;
   if(!prices.every(v=>Number.isFinite(v)&&v>0)||low>Math.min(open,close)||high<Math.max(open,close))continue;
-  unique.set(row.date,{date:row.date,open,high,low,close});
+  const volume=(typeof row.volume==='number'||typeof row.volume==='string'&&row.volume.trim())?+row.volume:NaN;
+  unique.set(row.date,{date:row.date,open,high,low,close,...(Number.isFinite(volume)&&volume>=0?{volume}:{})});
  }
  return [...unique.values()].filter(b=>!duplicates.has(b.date)).sort((a,b)=>a.date.localeCompare(b.date));
 }
@@ -108,4 +109,4 @@ export function quoteComparison(trade,snapshot,{spread=true}={}){
  const opening=trade.legs.reduce((sum,l)=>sum+l.qty*l.multiplier*l.premium,0);
  return (close-opening)*trade.qty-trade.fee;
 }
-export const scanStart=day=>new Date(Date.parse(day+'T00:00:00Z')-125*DAY).toISOString().slice(0,10);
+export const scanStart=day=>new Date(Date.parse(day+'T00:00:00Z')-460*DAY).toISOString().slice(0,10);
