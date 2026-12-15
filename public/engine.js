@@ -80,6 +80,17 @@ export function sizeTrade({equity,risk,unitRisk,fee=0,cap=equity,reserve=0}){
  if(!(unitRisk>0&&Number.isFinite(unitRisk)))return 0;
  return Math.max(0,Math.floor(Math.min(equity*risk/100/(unitRisk+fee),reserve>0?cap/(reserve+fee):Infinity)));
 }
+// Planned risk includes one entry and one exit fee; the stop does not guarantee the fill.
+export function stockSizing({side,price,stop,target,equity,risk,allocation,fee,unitRiskOverride,quantityOverride}){
+ const validStop=stop>0&&(side==='Short'?stop>price:stop<price);
+ const validTarget=!target||target>0&&(side==='Short'?target<price:target>price);
+ const unitRisk=unitRiskOverride>0?unitRiskOverride:validStop?Math.abs(price-stop):null;
+ const cap=equity*allocation/100-2*fee, budget=equity*risk/100-2*fee;
+ const auto=price>0&&cap>0&&budget>0?sizeTrade({equity:budget,risk:100,unitRisk,cap,reserve:price}):0;
+ const quantity=quantityOverride||auto, exposure=quantity*price;
+ return {auto,quantity,unitRisk,validStop,validTarget,exposure,plannedLoss:unitRisk&&quantity?unitRisk*quantity+2*fee:null,
+  rewardR:validStop&&target&&validTarget?Math.abs(target-price)/Math.abs(price-stop):null};
+}
 export function backfill(plan,bars){
  let entry=null;
  for(const b of [...bars].sort((a,b)=>a.date.localeCompare(b.date))){

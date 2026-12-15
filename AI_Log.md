@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-15 — Guided sessions, Stock Desk, and VMI fundamentals refresh
+
+- **Author:** AI coding assistant.
+- **Changes:** Added the administrator's VMI browser-sync control and a cache-first fundamentals lookup, using the installed VMIProject CLI and shared cache. Expanded scanner research with market-context and liquidity filters, cached annual revenue growth, ranked results, course-based presets and two candlestick profiles. Added a daily Guided Session and a standalone Stock Desk with quote provenance, long/short paper fills, shared sizing and replay math, and position exits. No broker order routing or data migrations.
+- **Verification:** 44 Node tests, six Python bridge tests, production build and `git diff --check`. Mocked Chromium desktop/mobile exercised the Guided Session, settings sync button, scanner preset/ranking, and stock quote, sizing, entry and exit without an option chain.
+- **Open:** Native Windows launcher and live IBKR portal login, entitlements and a full provider-backed S&P 500 refresh/scan were not verified here. Scanner results use completed daily bars, not intraday execution signals.
+
 ## 2026-12-15 — Make slow IB option discovery progressive
 
 - **Author:** AI coding assistant.

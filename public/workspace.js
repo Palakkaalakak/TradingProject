@@ -3,7 +3,7 @@ import {entries,quoteComparison,strategyGuide} from './research.js';
 
 import {profiles,manualCourse,parseSymbols,combineSymbols,MAX_SYMBOLS} from './setups.js';
 import {scannerUI} from './scanner.js';
-export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,switchWorkspace,openScanChain}){
+export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,switchWorkspace,openStock,openScanChain}){
  const portfolios=()=>state.collections.filter(c=>c.kind==='portfolio');
  const portfolioName=id=>portfolios().find(c=>c.id===id)?.name??'Unassigned';
  const portfolioOptions=(id='',all=false)=>`${all?`<option value="*" ${id==='*'?'selected':''}>All portfolios</option>`:''}<option value="">Unassigned</option>${portfolios().map(c=>`<option value="${esc(c.id)}" ${c.id===id?'selected':''}>${esc(c.name)}</option>`).join('')}`;
@@ -29,7 +29,7 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   }
   if(watch){const f=$('form',d);const update=()=>{const previewed=preview(f);$('#watchlist-preview',d).textContent=`${previewed.symbols.length} unique tickers / ${MAX_SYMBOLS} max · ${previewed.profiles.length} strategy tags`;$('#watchlist-checklist',d).innerHTML=profiles.filter(p=>previewed.profiles.includes(p.id)).map(p=>`<li><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>: ${esc(p.review)}</li>`).join('');};f.addEventListener('input',update);f.addEventListener('change',update);update();}
  }
- const research=scannerUI({state,$,esc,btn,field,panel,heading,api,render,route,toast,tradeDialog,openScanChain,createWatchlist:d=>collectionDialog('watchlist',null,d),download});
+ const research=scannerUI({state,$,esc,btn,field,panel,heading,api,render,route,toast,tradeDialog,openScanChain,openStock,createWatchlist:d=>collectionDialog('watchlist',null,d),download});
  function collections(){
   return `${heading('ORGANIZE','Collections','Group paper trades and keep reusable symbol lists.')}${['portfolio','watchlist'].map(kind=>`<section class="panel content-panel">${panel(kind==='portfolio'?'Portfolios':'Watchlists',kind==='portfolio'?'Assign a portfolio from a trade ticket or journal.':'Build single-strategy or combined lists, then scan them again as conditions change.',btn(kind==='portfolio'?'New portfolio':'Build watchlist',`new-${kind}`,'primary'))}<div class="inset collection-grid">${state.collections.filter(c=>c.kind===kind).map(c=>{
    const trades=state.trades.filter(t=>t.portfolio===c.id), closed=trades.filter(t=>t.exit);

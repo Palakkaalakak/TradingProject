@@ -425,3 +425,25 @@ test('a bad shared token never replaces the saved token and admins can rotate a 
  assert.notEqual(original(),cipher);assert.ok(!original().includes(rotated));
  assert.equal((await local.post('auth/login',owner)).status,200);
 });
+
+
+test('stock ticket recalculates size server-side and VMI refresh requires an administrator',async()=>{
+ const bridge=[];
+ const fx=fixture({IB:{fetch:async(url,{method})=>{bridge.push([new URL(url).pathname,method]);return Response.json({status:'running'});}}});
+ await fx.setup();
+ const member=await tokenOf(await fx.register('stock-trader'));
+ assert.equal((await fx.post('fundamentals/sync',{})).status,401);
+ assert.equal((await fx.post('fundamentals/sync',{},member)).status,403);
+ const admin=await fx.adminLogin();
+ assert.equal((await fx.post('fundamentals/sync',{},admin)).status,200);
+ assert.deepEqual(bridge,[['/fundamentals-sync','POST']]);
+ assert.equal((await fx.request('quote?symbol=SPY')).status,401);
+ const quote=await fx.request('quote?symbol=SPY&mode=demo',{token:member});
+ assert.equal((await quote.json()).status,'simulated');
+ const ticket={...payload,fee:2,stop:95,target:110,qty:19,snapshotMode:'demo',stockSizing:{equity:10000,risk:1,allocation:50}};
+ assert.equal((await fx.post('work/trades',{...ticket,qty:20},member)).status,400);
+ assert.equal((await fx.post('work/trades',{...ticket,target:99},member)).status,400);
+ assert.equal((await fx.post('work/trades',ticket,member)).status,201);
+ const {trades:[t]}=await (await fx.request('work/trades',{token:member})).json();
+ assert.equal(t.qty,19);assert.equal(t.risk,99);assert.equal(t.context.stockSizing.notional,1900);
+});

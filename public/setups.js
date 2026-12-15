@@ -18,6 +18,8 @@ export const profiles=[
  ['smr','Slingshot Mean Reversion (SMR)','Stock',stock,'the-slingshot-mean-reversion-smr-strategy','Bollinger touch, stochastic extreme and directional rejection','Confirm strong support/resistance, trend and entry placement.'],
  ['bmr','Bollinger Mean Reversion (BMR)','Stock',stock,'the-bmr-strategy-methodology-and-expectancy','Band pierce, 2/3 wick and a six-month extreme','Confirm oscillator divergence, steepness and SPY regime; this is not full BMR validation.'],
  ['capitulation','Capitulation','Stock',stock,'capitulation-trading-and-the-course-closing-filters','10/260-session Williams %R extremes and one-white-soldier proxy','Check SPY above EMA20, the downtrend and room to the averages.'],
+ ['engulfing','Engulfing Reversal','Stock',stock,'bullish-and-bearish-engulfing-patterns','Engulfing body at a recent range extreme','Confirm meaningful support or resistance and the broader trend.'],
+ ['pin','Pin Bar Rejection','Stock',stock,'the-pin-bar-bullish-and-bearish','Dominant rejection wick at a recent range extreme','Confirm the level and do not treat the wick alone as a trigger.'],
  ['options','Options liquidity shortlist','Options',options,'part-vii--entry-criteria-trade-management--scanning-for-trades','Usable quotes and open interest; Iron Condor / Jade Lizard previews','Check earnings, IV rank, collateral, assignment and actual fills.']
 ].map(([id,name,family,file,anchor,rule,review])=>({id,name,family,url:sourceLink(file,anchor),rule,review}));
 export const priceProfiles=profiles.filter(p=>p.family!=='Options');
@@ -46,13 +48,22 @@ export function scanSetups(bars,{ids=priceProfiles.map(p=>p.id),mode='focused',l
  const signals=[], seen=new Set(), refined=mode==='focused';
  const latest=bars.at(-1), adv20=avg(bars,20,'volume'), precedingVol=avg(bars.slice(0,-1),20,'volume');
  const indicators={close:latest?.close??null,adv20,sma50:avg(bars,50),sma200:avg(bars,200),atr14:bars.length>=15?atr(bars,14):null,rvol:precedingVol>0&&Number.isFinite(latest?.volume)?latest.volume/precedingVol:null};
- const needs={sweep:11,force:4,inside:3,pullback:refined?50:21,base:refined?200:21,consolidation:refined?41:21,explosive:21,mvr:50,smr:20,bmr:refined?127:20,capitulation:refined?261:11};
+ const needs={engulfing:refined?11:3,pin:refined?11:3,sweep:11,force:4,inside:3,pullback:refined?50:21,base:refined?200:21,consolidation:refined?41:21,explosive:21,mvr:50,smr:20,bmr:refined?127:20,capitulation:refined?261:11};
  const unavailable=ids.filter(id=>bars.length<needs[id]||refined&&(['base','explosive'].includes(id)&&(avg(bars,20,'volume')===null||avg(bars.slice(0,-1),20,'volume')===null)||id==='mvr'&&avg(bars,50,'volume')===null));
  for(let offset=0;offset<lookback&&bars.length-offset>=3;offset++){
   const seq=bars.slice(0,bars.length-offset), last=seq.at(-1), prev=seq.at(-2), prior=seq.slice(0,-1);
   const active=id=>ids.includes(id)&&!unavailable.includes(id)&&seq.length>=needs[id];
   const add=(id,bull,level,reason,name)=>{const key=`${id}:${bull}`;if(!seen.has(key)){seen.add(key);const p=priceProfiles.find(p=>p.id===id);signals.push({profile:id,kind:p.family==='PAM'?'PAM':'Technical',name:name??p.name,direction:bull?'Bullish':'Bearish',level,date:last.date,reason});}};
   const [lo,hi]=range(prior,20), span=last.high-last.low, bull=last.close>last.open, bear=last.close<last.open;
+  const [support,resistance]=range(prior,10);
+  if(active('engulfing')){
+   if(bull&&prev.close<prev.open&&last.open<=prev.close&&last.close>=prev.open&&(!refined||last.low<=support))add('engulfing',true,prev.open,'Bullish body engulfs the prior bearish body');
+   if(bear&&prev.close>prev.open&&last.open>=prev.close&&last.close<=prev.open&&(!refined||last.high>=resistance))add('engulfing',false,prev.open,'Bearish body engulfs the prior bullish body');
+  }
+  if(active('pin')&&span>0){
+   if((Math.min(last.open,last.close)-last.low)/span>=2/3&&(!refined||last.low<=support))add('pin',true,last.high,'Lower wick spans at least two thirds of the bar');
+   if((last.high-Math.max(last.open,last.close))/span>=2/3&&(!refined||last.high>=resistance))add('pin',false,last.low,'Upper wick spans at least two thirds of the bar');
+  }
   if(active('sweep')||active('force')||active('inside')||active('pullback')){
    const lookup={'False Top':'sweep','False Bottom':'sweep','Force Strike':'force','Inside Bar Break':'inside','Pullback':'pullback'};
    for(const hit of priceScan(seq)){const id=lookup[hit.name];if(id&&active(id))add(id,hit.direction==='Bullish',hit.level,`Completed ${hit.name.toLowerCase()} price rule`,hit.name);}
@@ -107,21 +118,53 @@ export function scanSetups(bars,{ids=priceProfiles.map(p=>p.id),mode='focused',l
  return {signals,unavailable,indicators};
 }
 
+// Compare the same completed dates; never silently bridge gaps with a mismatched close.
+export function scanContext(bars,benchmark=[]){
+ const last=bars.at(-1), prior=bars.at(-21), index=benchmark.at(-1);
+ const base=prior&&benchmark.find(b=>b.date===prior.date);
+ const ret20=prior?(last.close/prior.close-1)*100:null;
+ const aligned=Boolean(last&&index?.date===last.date);
+ const relative20=aligned&&base?(last.close/prior.close/(index.close/base.close)-1)*100:null;
+ const sma50=aligned?avg(benchmark,50):null, sma200=aligned?avg(benchmark,200):null;
+ const regime=sma50&&sma200?(index.close>sma50&&sma50>sma200?'bull':index.close<sma50&&sma50<sma200?'bear':'mixed'):null;
+ return {ret20,relative20,regime,benchmarkDate:index?.date??null,highDistance252:bars.length>=252?(1-last.close/range(bars,252)[1])*100:null};
+}
+export function scanFundamentals(f,now=Date.now()){
+ const rows=(f.statements?.annual?.revenue??[]).filter(p=>typeof p.end==='string'&&Number.isFinite(p.value)).sort((a,b)=>a.end.localeCompare(b.end));
+ const latest=rows.at(-1), previous=rows.at(-2), stamp=Date.parse(f.statementsAsOf??f.asOf);
+ return {source:f.source,asOf:f.statementsAsOf??f.asOf??null,fiscalEnd:latest?.end??null,
+  stale:!Number.isFinite(stamp)||now-stamp>14*86400000,
+  revenueGrowth:previous?.value>0?(latest.value/previous.value-1)*100:null};
+}
+const orderMetric={relative:r=>r.price?.context?.relative20,volume:r=>r.price?.indicators?.rvol,revenue:r=>r.fundamentals?.stale?null:r.fundamentals?.revenueGrowth,
+ recent:r=>r.price?.signals?.reduce((max,s)=>Math.max(max,Date.parse(s.date)),0)||null};
+export function rankScanResults(rows,sort){
+ if(!Object.hasOwn(orderMetric,sort))return rows;
+ const get=orderMetric[sort];
+ const rank=r=>get(r)??-Infinity;
+ return [...rows].sort((a,b)=>rank(b)-rank(a)||a.symbol.localeCompare(b.symbol));
+}
+
 export function combineSymbols(groups,mode='any'){
  return groups.length?[...new Set(groups.flat())].filter(s=>mode==='any'||groups.every(g=>g.includes(s))):[];
 }
-export function selectScanResults(rows,{kind='price',profiles:ids=[],join='any',direction='any',sector='',minPrice=0,minVolume=0,show='matches'}={},metadata=new Map()){
+export function selectScanResults(rows,{kind='price',profiles:ids=[],join='any',direction='any',sector='',minPrice=0,minVolume=0,minDollar=0,minRvol='',minRelative='',maxHighDistance='',regime='',minGrowth='',benchmark=false,fundamentals=false,marketOnly=false,show='matches'}={},metadata=new Map()){
  return rows.filter(row=>{
   if(sector&&metadata.get(row.symbol)?.[2]!==sector)return false;
   const {price,options}=row;
   const signals=(price?.signals??[]).filter(h=>(!ids.length||ids.includes(h.profile))&&(direction==='any'||h.direction===direction));
   const liquidity=options?.near>0&&options.source!=='Simulated'&&!options.stale;
   const priceMatch=signals.length>0&&(join!=='all'||!ids.length||ids.every(id=>signals.some(h=>h.profile===id)));
-  const broken=Boolean(row.error||price?.error||options?.error||price?.unavailable?.length||price?.stale||options?.stale);
+  const context=price?.context, fund=row.fundamentals;
+  const broken=Boolean(benchmark&&price&&(context?.relative20==null||!context?.regime)||fundamentals&&(!fund||fund.error||fund.stale||fund.revenueGrowth==null)||row.error||price?.error||options?.error||price?.unavailable?.length||price?.stale||options?.stale);
   if(show==='issues')return broken;
   if(show==='all')return true;
   const stats=price?.indicators;
   if(minPrice&&!(stats?.close>=minPrice)||minVolume&&!(stats?.adv20>=minVolume))return false;
+  const meets=(input,value,comparison=(a,b)=>a>=b)=>input===''||Number.isFinite(value)&&comparison(value,+input);
+  if(minDollar&&!(stats?.close*stats?.adv20>=minDollar)||!meets(minRvol,stats?.rvol)||!meets(minRelative,context?.relative20)||
+     !meets(maxHighDistance,context?.highDistance252,(a,b)=>a<=b)||regime&&context?.regime!==regime||
+     !meets(minGrowth,fund?.stale?null:fund?.revenueGrowth)||marketOnly&&price?.stale)return false;
   return kind==='options'?liquidity:kind==='both'?(join==='all'?priceMatch&&liquidity:priceMatch||liquidity):priceMatch;
  });
 }

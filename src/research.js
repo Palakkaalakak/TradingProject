@@ -1,5 +1,5 @@
 import {normalizedBars,optionScan,priceScan,scanStart} from '../public/research.js';
-import {MAX_SYMBOLS,profiles,priceProfiles,scanSetups} from '../public/setups.js';
+import {MAX_SYMBOLS,profiles,priceProfiles,scanSetups,scanContext,scanFundamentals} from '../public/setups.js';
 
 export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market}){
  const timestamp=()=>new Date().toISOString();
@@ -79,21 +79,38 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   let chain;try{chain=await market.chain(c.env,b.symbol,b.expiry,{demo:b.mode==='demo',start:b.start});}catch(error){throw fail(error.message,503);}
   return c.json(await archive(c,chain),201);
  });
+ // Share benchmark history across a paced batch without issuing one brokerage call per ticker.
+ const benchmarkByEnv=new WeakMap();
+ function benchmark(env,day){
+  const previous=benchmarkByEnv.get(env);
+  if(previous?.day===day&&Date.now()<previous.until)return previous.value;
+  const next={day,until:Date.now()+300000};
+  next.value=market.history(env,'SPY',scanStart(day),day).then(rows=>normalizedBars(rows,day)).catch(()=>{
+   next.until=Date.now()+30000;return [];
+  });
+  benchmarkByEnv.set(env,next);return next.value;
+ }
  app.post('/api/work/scan',async c=>{
   const b=await json(c);
   ok(validSymbol(b.symbol)&&['price','options','both'].includes(b.kind)&&(!b.expiry||validDate(b.expiry)),'Choose a valid symbol, screen and expiration.');
   ok(b.bars==null||Array.isArray(b.bars)&&b.bars.length<=500,'Supply up to 500 daily bars.');
   const ids=b.profiles??priceProfiles.map(p=>p.id), filter=b.filter??'focused', lookback=b.lookback??1;
   ok(Array.isArray(ids)&&ids.length<=priceProfiles.length&&ids.every(id=>priceProfiles.some(p=>p.id===id))&&['focused','broad'].includes(filter)&&[1,3,5,10].includes(lookback),'Invalid scanner filters.');
+  ok([b.benchmark,b.fundamentals].every(v=>v==null||typeof v==='boolean'),'Invalid context selection.');
   const result={symbol:b.symbol};
   await Promise.all([
    b.kind!=='options'&&(async()=>{
     try{
-     const day=dayNY(), records=b.bars??await market.history(c.env,b.symbol,scanStart(day),day), bars=normalizedBars(records,day);
+     const day=dayNY(), records=b.bars??await (b.benchmark&&b.symbol==='SPY'?benchmark(c.env,day):market.history(c.env,b.symbol,scanStart(day),day)), bars=normalizedBars(records,day);
      if(bars.length<2)throw Error('At least two completed weekday bars are required.');
      const asOf=bars.at(-1).date;
-     result.price={source:b.bars?'User-supplied bars':'IBKR daily bars',asOf,stale:!b.bars&&Date.parse(day)-Date.parse(asOf)>5*86400000,hits:priceScan(bars),...scanSetups(bars,{ids,mode:filter,lookback}),bars:bars.slice(-50)};
+     const index=b.benchmark&&!b.bars?(b.symbol==='SPY'?bars:await benchmark(c.env,day)):[];
+     result.price={context:scanContext(bars,index),source:b.bars?'User-supplied bars':'IBKR daily bars',asOf,stale:!b.bars&&Date.parse(day)-Date.parse(asOf)>5*86400000,hits:priceScan(bars),...scanSetups(bars,{ids,mode:filter,lookback}),bars:bars.slice(-50)};
     }catch(error){result.price={error:error.message,retryable:error.providerStatus===429||error.providerStatus>=500,throttled:error.providerStatus===429};}
+   })(),
+   b.kind!=='options'&&b.fundamentals&&(async()=>{
+    try{result.fundamentals=scanFundamentals(await market.fundamentals(c.env,b.symbol,true));}
+    catch(error){result.fundamentals={error:error.message};}
    })(),
    b.kind!=='price'&&(async()=>{
     try{

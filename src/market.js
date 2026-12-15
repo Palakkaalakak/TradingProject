@@ -102,6 +102,16 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
     company:q?{name:q.name||null,type:'stock',exchange:q.exchange||null,source:'IBKR'}:null};
   },
   history:(env,symbol,start,end)=>get(env,'history',{symbol,start,end}),
-  fundamentals:(env,symbol)=>get(env,'fundamentals',{symbol})
+  async stockQuote(env,symbol,demo=false){
+   if(demo)return {symbol,last:Object.hasOwn(watch,symbol)?watch[symbol][1]:null,status:'simulated'};
+   try{
+    const q=(await get(env,'quotes',{symbols:symbol}))[symbol];
+    if(q?.last>0)return observedQuote(q,symbol,now());
+   }catch{/* An indicative price is still useful when the local IB feed is unavailable. */}
+   const fallback=await yahooShare(symbol);
+   return fallback?{symbol,last:fallback.price,status:fallback.quality,observedAt:fallback.asOf,source:fallback.source}:{symbol,status:'missing'};
+  },
+  fundamentals:(env,symbol,cached=false)=>get(env,'fundamentals',{symbol,...(cached?{cached:1}:{})}),
+  fundamentalsSync:(env,method)=>get(env,'fundamentals-sync',{},method)
  };
 }

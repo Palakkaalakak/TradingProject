@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {presets,profile,pnl,mid,model,expirationTime,createSpread,sizeTrade,backfill,entryGroups} from '../public/engine.js';
+import {presets,profile,pnl,mid,model,expirationTime,createSpread,sizeTrade,stockSizing,backfill,entryGroups} from '../public/engine.js';
 
 test('entry quotes preserve provenance and exclude stale, undated and future quotes from movement groups',async()=>{
  const effective='2026-12-02T16:00:00Z',at=Date.parse(effective);
@@ -120,4 +120,15 @@ test('Yahoo is keyless, cached, stock-display-only and stops when IB reconnects'
  assert.equal((await client.retry(env)).connected,true);
  const recovered=await client.market(env,false,'BRK.B');
  assert.equal(recovered.share,null);assert.equal(recovered.watch.SPY[1],115);assert.equal(yahoo.length,count);
+});
+
+
+test('automatically sized long and short stock trades respect both caps and whole-share increments',()=>{
+ const common={price:100,equity:10000,risk:1,allocation:10,fee:2};
+ const long=stockSizing({...common,side:'Long',stop:98,target:106});
+ assert.equal(long.auto,9);assert.equal(long.exposure,900);assert.equal(long.plannedLoss,22);assert.equal(long.rewardR,3);
+ const short=stockSizing({...common,side:'Short',stop:105,target:90,allocation:90});
+ assert.equal(short.auto,19);assert.equal(short.plannedLoss,99);assert.equal(short.rewardR,2);
+ assert.equal(stockSizing({...common,side:'Short',stop:98}).auto,0);
+ assert.equal(stockSizing({...common,side:'Long',stop:98,target:97}).validTarget,false);
 });

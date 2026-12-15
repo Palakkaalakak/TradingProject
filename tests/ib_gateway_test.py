@@ -240,6 +240,12 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result['data']['revenue'], 40)
             self.assertEqual(result['estimates']['eps_ltg'], .1)
             self.assertEqual(result['asOf'], '1970-01-01T00:01:40.000+00:00')
+            self.assertEqual(result['statementsAsOf'], result['asOf'])
+            with sqlite3.connect(path) as db:
+                db.execute('UPDATE kv SET ts=? WHERE k=?', (300, 'ibportal:fund:v1:ABC'))
+            updated = await gateway.fundamentals('ABC', path, cached_only=True)
+            self.assertEqual(updated['statementsAsOf'], '1970-01-01T00:05:00.000+00:00')
+            self.assertIsNone((await gateway.fundamentals('UNKNOWN', path, cached_only=True))['source'])
         xml = '''<root><Units>M</Units><AnnualPeriods><FiscalPeriod EndDate="2025-12-31">
           <Statement><lineItem coaCode="RTLR">50</lineItem><lineItem coaCode="SDBF">4.2</lineItem></Statement>
           </FiscalPeriod></AnnualPeriods></root>'''

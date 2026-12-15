@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
-import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {createInterface} from 'node:readline';
@@ -44,5 +44,40 @@ test('launcher exposes setup failure and Retry recovers without changing the app
   await until(call,r=>r.connected);
   assert.equal(restarts,1);
   assert.equal((await call('retry','POST')).connected,true);assert.equal(retries,1);
+ }finally{manager.close();await rm(root,{recursive:true,force:true});}
+});
+
+
+test('VMI sync opens only one upstream CLI job and reports partial cache results',async()=>{
+ await mkdir('.wrangler',{recursive:true});
+ const root=await mkdtemp(join(process.cwd(),'.wrangler','vmi-test-'));
+ const vmi=join(root,'VMI');const win=process.platform==='win32';
+ await mkdir(join(vmi,'vmi','data'),{recursive:true});
+ await mkdir(join(vmi,'.venv',win?'Scripts':'bin'),{recursive:true});
+ await mkdir(join(root,'tools'));await copyFile('tools/ib-requirements.txt',join(root,'tools','ib-requirements.txt'));
+ await writeFile(join(vmi,'vmi','data','ib_fundamentals.py'),'');
+ await writeFile(join(vmi,'.venv',win?'Scripts':'bin',win?'python.exe':'python'),'');
+ await writeFile(join(vmi,'.env'),'VMI_DATA_DIR=local-cache\n');
+ let cli,starts=0,settings;
+ const fake=(_program,args,opts)=>{
+  const child=new EventEmitter();child.stdout=new PassThrough();child.kill=()=>child.emit('close',null);
+  if(args.includes('vmi.data.ib_fundamentals')){cli=child;starts++;settings={args,opts};}
+  else queueMicrotask(()=>child.emit('exit',1));
+  return child;
+ };
+ const manager=await serveIB(root,{IB_VMI_ROOT:'VMI',IB_PORT:'4001'}, {spawnProcess:fake});
+ const call=async(method='GET')=>(await manager.handle(new Request('http://ib.internal/fundamentals-sync',{method}))).json();
+ try{
+  assert.equal((await call()).status,'ready');
+  assert.equal((await call('POST')).status,'running');
+  assert.equal((await call('POST')).status,'running');assert.equal(starts,1);
+  assert.deepEqual(settings.args,['-u','-m','vmi.data.ib_fundamentals','sync','--sp500']);
+  assert.equal(settings.opts.cwd,vmi);assert.equal(settings.opts.env.VMI_DATA_DIR,join(vmi,'local-cache'));
+  assert.equal(settings.opts.env.VMI_IB_PORT,'4001');
+  cli.stdout.write('Opening the browser: sign in to IBKR\n');
+  assert.match((await call()).detail,/sign-in window opening/);
+  cli.stdout.write('25/50 tickers\n'+JSON.stringify({statements:30,analyst:35,failed:{ABC:'error'}},null,2)+'\n');
+  cli.emit('close',0);
+  const result=await call();assert.equal(result.status,'partial');assert.match(result.detail,/30 statement sets, 35 estimate sets/);
  }finally{manager.close();await rm(root,{recursive:true,force:true});}
 });

@@ -4,7 +4,7 @@ import {installResearch} from './research.js';
 import {installAuth,validBootstrap} from './auth.js';
 import {githubConnection,githubWorkspace,installGithubSync} from './github-sync.js';
 import {marketClient} from './market.js';
-import {accents,backfill,presets,sizeTrade,DAY} from '../public/engine.js';
+import {accents,backfill,presets,stockSizing,DAY} from '../public/engine.js';
 const app=new Hono(), market=marketClient(), captureAttempts=new Map();
 const now=()=>new Date().toISOString();
 const query=(c,sql,...args)=>c.env.DB.prepare(sql).bind(...args);
@@ -60,6 +60,14 @@ app.get('/api/fundamentals',async c=>{
  const symbol=c.req.query('symbol');ok(validSymbol(symbol),'Invalid symbol.');
  try{return c.json(await market.fundamentals(c.env,symbol));}catch(error){throw fail(error.message,503);}
 });
+for(const method of ['GET','POST'])app.on(method,'/api/fundamentals/sync',async c=>{
+ if(c.get('account').role!=='admin')throw fail('Only an administrator can open the local IBKR sign-in.',403);
+ try{return c.json(await market.fundamentalsSync(c.env,method));}catch(error){throw fail(error.message,503);}
+});
+app.get('/api/quote',async c=>{
+ const symbol=c.req.query('symbol');ok(validSymbol(symbol),'Invalid symbol.');
+ try{return c.json(await market.stockQuote(c.env,symbol,c.req.query('mode')==='demo'));}catch(error){throw fail(error.message,503);}
+});
 app.get('/api/chain',async c=>{
  const symbol=c.req.query('symbol')||'SPY', expiry=c.req.query('expiry');ok(validSymbol(symbol)&&(!expiry||validDate(expiry)),'Invalid symbol or expiration.');
  const start=c.req.query('start'), anchor=c.req.query('anchor'), focus=c.req.query('background')!=='1';
@@ -94,6 +102,16 @@ function effectiveTime(value){ok(typeof value==='string'&&Number.isFinite(Date.p
 app.post('/api/work/trades',async c=>{
  const b=await json(c),t=tradeInput(b),recorded=now(),id=crypto.randomUUID(),actor=c.get('account');let effective=recorded;
  if(b.effective){if(actor.role!=='admin')throw fail('Only administrators can backdate manual entries.',403);ok(str(b.reason,500),'Enter an audit reason.');effective=effectiveTime(b.effective);}
+ if(t.type==='Stock'&&b.stockSizing){
+  const x=b.stockSizing, side=t.legs[0].qty===1?'Long':'Short';
+  ok(num(x.equity,1,1e9)&&num(x.risk,.01,100)&&num(x.allocation,.01,100)&&
+    (x.unitRiskOverride==null||num(x.unitRiskOverride,.001,1e6))&&(x.quantityOverride==null||x.quantityOverride===t.qty),'Invalid stock sizing inputs.');
+  ok((b.stop==null||num(b.stop,.001,1e6))&&(b.target==null||num(b.target,.001,1e6)),'Invalid stock stop or target.');
+  const calc=stockSizing({...x,side,price:t.legs[0].premium,stop:t.stop,target:t.target,fee:t.fee});
+  ok((t.stop?calc.validStop:x.unitRiskOverride)&&calc.validTarget,'Set a loss-side stop and profit-side target, or enter an explicit unit risk override for a missing stop.');
+  ok(t.qty===calc.quantity,'Stock share count does not match the sizing inputs.');
+  t.risk=calc.plannedLoss;t.context={...t.context,stockSizing:{...x,estimatedExitFee:t.fee,notional:calc.exposure,rewardR:calc.rewardR}};
+ }
  ok(t.legs.every(l=>l.right==='S'||l.expiry>=effective.slice(0,10)),'A leg expires before this entry.');
  const portfolioId=await portfolio(c,b.portfolio);
  t.entrySnapshot=await manualSnapshot(c,t,b,effective,recorded);
@@ -129,7 +147,7 @@ app.post('/api/work/plans',async c=>{
  const settings={equity:50000,risk:1,allocation:20,fee:0,...JSON.parse(c.get('account').settings)};
  const equity=b.equity??settings.equity,risk=b.risk??settings.risk,allocation=b.allocation??settings.allocation,fee=b.fee??settings.fee;
  ok(num(equity,1,1e9)&&num(risk,.01,100)&&num(allocation,.01,100)&&num(fee,0,1000),'Invalid plan sizing.');
- const qty=b.qty??sizeTrade({equity,risk,unitRisk:Math.abs(b.entry-b.stop),fee:fee*2,cap:equity*allocation/100,reserve:b.entry});ok(num(qty,1,1e6)&&Number.isInteger(qty),'Plan sizes to zero. Adjust risk, allocation or override size.');
+ const qty=b.qty??stockSizing({equity,risk,allocation,side:b.side==='long'?'Long':'Short',price:b.entry,stop:b.stop,fee}).auto;ok(num(qty,1,1e6)&&Number.isInteger(qty),'Plan sizes to zero. Adjust risk, allocation or override size.');
  const p={symbol:b.symbol,side:b.side,from:b.from,entry:b.entry,stop:b.stop,target:b.target,qty,fee,equity,risk,allocation,enabled:b.enabled===true};
  await query(c,'INSERT INTO plans(id,account,created,payload) VALUES(?,?,?,?)',id,uid(c),now(),JSON.stringify(p)).run();return c.json({id},201);
 });

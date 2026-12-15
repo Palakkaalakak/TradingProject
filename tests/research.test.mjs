@@ -33,7 +33,7 @@ test('quote replay uses exact contracts, signed bid/ask marks and recorded costs
 });
 
 import {readFileSync} from 'node:fs';
-import {combineSymbols,parseSymbols,isSymbol,scanSetups,priceProfiles,selectScanResults,MAX_SYMBOLS} from '../public/setups.js';
+import {combineSymbols,parseSymbols,isSymbol,scanSetups,priceProfiles,selectScanResults,rankScanResults,scanContext,scanFundamentals,MAX_SYMBOLS} from '../public/setups.js';
 
 function fixture(n=300){
  return Array.from({length:n},(_,i)=>({date:new Date(Date.UTC(2024,0,i+1)).toISOString().slice(0,10),open:100,close:101,high:103,low:98,volume:300000}));
@@ -94,4 +94,33 @@ test('candidate, all, and issue views preserve coverage and separate simulation'
  assert.deepEqual(selectScanResults(rows,{show:'issues'}).map(r=>r.symbol),['A','B']);
  assert.deepEqual(selectScanResults(rows,{kind:'options'}).map(r=>r.symbol),['D']);
  assert.deepEqual(selectScanResults(rows,{kind:'both'}).map(r=>r.symbol),['A','D']);
+});
+
+
+test('course candle presets need the range location in focused mode',()=>{
+ const bars=fixture(25);
+ Object.assign(bars.at(-2),{open:102,close:100});
+ Object.assign(bars.at(-1),{open:99,high:105,close:104,low:98.5});
+ const ids=['engulfing','pin'];
+ assert.equal(scanSetups(bars,{ids}).signals.length,0);
+ assert.equal(scanSetups(bars,{ids,mode:'broad'}).signals[0].profile,'engulfing');
+ bars.at(-1).low=97;
+ assert.equal(scanSetups(bars,{ids}).signals[0].profile,'engulfing');
+ Object.assign(bars.at(-1),{open:102,high:103,close:102.5,low:94});
+ assert.equal(scanSetups(bars,{ids}).signals[0].profile,'pin');
+});
+
+test('benchmark comparisons use matching dates and stale or missing revenue cannot satisfy a growth floor',()=>{
+ const bars=fixture(270), spy=bars.map((b,i)=>({...b,close:100+i}));
+ const ctx=scanContext(bars,spy);
+ assert.ok(ctx.relative20<0);assert.equal(ctx.regime,'bull');assert.ok(ctx.highDistance252>0);
+ assert.equal(scanContext(bars,spy.slice(0,-1)).relative20,null);
+ const asOf='2026-12-04T00:00:00Z', raw={source:'VMI',statementsAsOf:asOf,statements:{annual:{revenue:[{end:'2025-12-31',value:110},{end:'2024-12-31',value:100}]}}};
+ const fresh=scanFundamentals(raw,Date.parse('2026-12-05'));assert.equal(fresh.stale,false);assert.ok(fresh.revenueGrowth>9.9);
+ const expired=scanFundamentals(raw,Date.parse('2026-12-25'));assert.equal(expired.stale,true);
+ const price={signals:[{profile:'mvr',direction:'Bullish'}],context:ctx,indicators:{close:100,adv20:200000}};
+ const rows=[{symbol:'OLD',price,fundamentals:expired},{symbol:'NONE',price},{symbol:'FRESH',price,fundamentals:fresh}];
+ assert.deepEqual(selectScanResults(rows,{minGrowth:0,minDollar:1e7}).map(r=>r.symbol),['FRESH']);
+ assert.equal(selectScanResults(rows,{minRelative:0}).length,0);
+ assert.equal(rankScanResults(rows,'revenue')[0].symbol,'FRESH');
 });

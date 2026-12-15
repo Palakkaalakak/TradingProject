@@ -467,9 +467,13 @@ class Gateway:
                          close=number(b.close), volume=number(b.volume)) for b in bars if lo <= b.date <= hi]
         return await self.history_cache.get((symbol, start, end), 900, load)
 
-    async def fundamentals(self, symbol, cache_path):
+    async def fundamentals(self, symbol, cache_path, cached_only=False):
+        # The Explorer cache is refreshed by VMI and may change while Trading is running.
+        cached = await asyncio.to_thread(portal_fundamentals, cache_path, symbol) if cache_path else None
+        if cached or cached_only:
+            return cached or dict(source=None, data={}, message='No synced VMI fundamentals for this ticker.')
         async def load():
-            # VMI order: socket reports where entitled, then its IB Fundamentals Explorer cache.
+            # Older entitled socket sessions can still provide statements without VMI.
             if self.connected and clock.monotonic() >= self.fund_retry:
                 try:
                     c = (await self.stock(symbol)).contract
@@ -488,10 +492,6 @@ class Gateway:
                 except Exception as error:
                     if '10358' in str(error) or 'not allowed' in str(error).lower():
                         self.fund_retry = clock.monotonic() + 21600
-            if cache_path:
-                cached = await asyncio.to_thread(portal_fundamentals, cache_path, symbol)
-                if cached:
-                    return cached
             return dict(source=None, data={}, message='No IB fundamentals available. New Gateway versions require a synced VMI Fundamentals Explorer cache.')
         result = await self.cache.get(('fundamentals', symbol), 60, load)
         return result
@@ -541,6 +541,7 @@ def portal_fundamentals(path, symbol):
         est, est_ts = rows.get(f'ibportal:est:v1:{symbol}', ({}, None))
         return dict(source='IBKR Fundamentals Explorer · VMI cache', data={**fund.get('latest', {}), **fund.get('ttm', {})},
                     statements={k: fund[k] for k in ('annual', 'quarterly') if k in fund}, estimates=est,
+                    statementsAsOf=iso(datetime.fromtimestamp(fund_ts, timezone.utc)) if fund_ts is not None else None,
                     asOf=iso(datetime.fromtimestamp(min(t for t in (fund_ts, est_ts) if t is not None), timezone.utc)))
     except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
         return None
@@ -587,7 +588,7 @@ async def serve():
             elif route == 'history':
                 data = await gateway.history(symbol, expiry_day(q['start']), expiry_day(q['end']))
             elif route == 'fundamentals':
-                data = await gateway.fundamentals(symbol, cache_path)
+                data = await gateway.fundamentals(symbol, cache_path, q.get('cached') == '1')
             else:
                 status, data = 404, {'error': 'Not found.'}
         except PacingError as error:
