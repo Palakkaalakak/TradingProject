@@ -6,7 +6,7 @@ export function entryGroups(snapshot,key){
  const {labels,company,market,timeNY,weekdayNY}=snapshot??{};
  const move=q=>{
   const bucket=moveBucket(q?.changePct);
-  return bucket&&['delayed','simulated'].includes(q.status)?`${bucket} · ${q.status==='simulated'?'Simulated reference':'Tradier delayed'}`:null;
+  return bucket&&['live','delayed','simulated'].includes(q.status)?`${bucket} · ${q.status==='simulated'?'Simulated reference':q.source==='IBKR'?'IBKR '+q.status:'Tradier delayed'}`:null;
  };
  const single={sector:labels?.sector?.toLowerCase(),industry:labels?.industry?.toLowerCase(),companyType:company?.type,exchange:company?.exchange,catalyst:labels?.catalyst?.toLowerCase(),weekdayNY,timeNY:timeNY&&(timeNY<'09:30'?'Before 9:30':timeNY<'12:00'?'9:30–noon':timeNY<'16:00'?'Noon–4 PM':'4 PM or later'),symbolMove:move(market?.security),benchmarkMove:move(market?.benchmarks?.find(q=>q.symbol==='SPY')),marketQuality:market?.status};
  return key==='conditions'?(labels?.conditions?.length?labels.conditions:['Not captured']):[single[key]||'Not captured'];

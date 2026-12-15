@@ -116,8 +116,8 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   'snapshot-review':e=>reviewSnapshot(e.dataset.id),'snapshot-more':()=>loadSnapshots(state.snapshotSymbol,true),
   'snapshot-capture':async()=>{
    const c=state.chain;if(!c||state.loading||c.stale)return;
-   const r=await api('work/snapshots','POST',{symbol:c.symbol,expiry:c.expiry,mode:state.mode});
-   toast(r.duplicate?'Already captured in this five-minute interval.':'Full option chain captured.');
+   const r=await api('work/snapshots','POST',{symbol:c.symbol,expiry:c.expiry,mode:state.mode,start:c.start});
+   toast(r.duplicate?'Already captured in this five-minute interval.':'Option quote window captured.');
   },
   'trade-scenario':e=>scenario(state.trades.find(t=>t.id===e.dataset.id)),
   'assign-portfolio':e=>{

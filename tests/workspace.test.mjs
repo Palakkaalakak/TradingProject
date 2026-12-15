@@ -39,7 +39,8 @@ function fixture(overrides={}){
 test('workspace and market endpoints require an active account; accents are scoped to it',async()=>{
  const {request:send,setup}=fixture();
  const request=(path,method='GET',data,token)=>send(path,{method,data,token});
- const routes=['work/trades','market','chain?symbol=SPY'];
+ const routes=['work/trades','market','chain?symbol=SPY&mode=demo'];
+ assert.equal((await request('fundamentals?symbol=SPY')).status,401);
  for(const path of routes)assert.equal((await request(path)).status,401,path);
  assert.equal((await (await request('session')).json()).user,null);
  assert.equal((await request('ready')).status,200);
@@ -97,7 +98,7 @@ test('historical stock plan supports preview, next-run exit, and deduplication',
 });
 test('trade snapshots stay attached after closing; a provider failure does not block logging',async t=>{
  const provider=t.mock.method(globalThis,'fetch',async()=>Response.json({}, {status:503}));
- const {setup,register,request}=fixture({TRADIER_TOKEN:'mock'});await setup();
+ const {setup,register,request}=fixture({IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'});await setup();
  const token=await tokenOf(await register('snapshot'));
  const send=(path,data)=>request('work/'+path,{method:data?'POST':'GET',token,data});
  const open=await send('trades',{...payload,snapshotMode:'demo',entryLabels:{sector:'  Technology ',conditions:' Gap up, Volume  Surge, GAP UP '},entrySnapshot:{version:99}});
@@ -296,7 +297,7 @@ test('collections isolate portfolios, and archived chains retain contracts, orig
  assert.deepEqual((await (await request('work/collections',{token:member})).json()).collections[1].symbols,['SPY','QQQ']);
  // Keep the model clock stable between the two independently generated chains.
  t.mock.timers.enable({apis:['Date'],now:Date.now()});
- const chain=await (await request('chain?symbol=SPY',{token:member})).json(), input={symbol:'SPY',expiry:chain.expiry,mode:'demo'};
+ const chain=await (await request('chain?symbol=SPY&mode=demo',{token:member})).json(), input={symbol:'SPY',expiry:chain.expiry,mode:'demo'};
  const saved=await post('work/snapshots',input,member);assert.equal(saved.status,201);const {id}=await saved.json();
  assert.deepEqual(await (await post('work/snapshots',input,member)).json(),{id,duplicate:true});
  assert.equal((await request(`work/snapshots/${id}`,{token:other})).status,404);

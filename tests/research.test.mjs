@@ -14,7 +14,7 @@ test('completed price evidence rejects duplicate, weekend, future and impossible
 
 test('option candidates require quoted liquidity, observed delta and conservative credits',()=>{
  const row=(right,strike,bid,ask,delta)=>({right,strike,bid,ask,delta,oi:200});
- const chain={spot:100,source:'Tradier sandbox (delayed)',expiry:'2025-02-21',rows:[row('P',80,1.4,1.5,-.08),row('P',85,3,3.1,-.2),row('C',105,3.5,3.6,.2),row('C',110,1,1.1,.08)]};
+ const chain={spot:100,source:'IBKR · Delayed',expiry:'2025-02-21',rows:[row('P',80,1.4,1.5,-.08),row('P',85,3,3.1,-.2),row('C',105,3.5,3.6,.2),row('C',110,1,1.1,.08)]};
  const at=Date.parse('2025-01-10T20:00Z');
  assert.deepEqual(optionScan(chain,at).candidates.map(c=>c.name),['Iron Condor','Jade Lizard']);
  assert.equal(optionScan({...chain,stale:true},at).candidates.length,0);

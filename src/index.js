@@ -2,9 +2,9 @@ import {Hono} from 'hono';
 import {installResearch} from './research.js';
 import {installAuth,validBootstrap} from './auth.js';
 import {githubConnection,githubWorkspace,installGithubSync} from './github-sync.js';
-import {marketClient,watch} from './market.js';
+import {marketClient} from './market.js';
 import {accents,backfill,presets,sizeTrade,DAY} from '../public/engine.js';
-const app=new Hono(), market=marketClient();
+const app=new Hono(), market=marketClient(), captureAttempts=new Map();
 const now=()=>new Date().toISOString();
 const query=(c,sql,...args)=>c.env.DB.prepare(sql).bind(...args);
 const fail=(message,status=400)=>Object.assign(Error(message),{status});
@@ -29,10 +29,10 @@ async function manualSnapshot(c,t,b,effective,recorded){
  const snapshot=entrySnapshot(effective,recorded,b.effective?'manual-backdated':'manual',entryLabels(b.entryLabels));
  if(b.effective){snapshot.market.status='not-captured-for-backdated-entry';return snapshot;}
  try{
-  const {company,...quotes}=await market.entryQuotes(b.snapshotMode==='demo'?null:c.env.TRADIER_TOKEN,t.symbol,effective);
+  const {company,...quotes}=await market.entryQuotes(c.env,t.symbol,effective,b.snapshotMode==='demo');
   snapshot.company=company;
   snapshot.market={status:quotes.security.status,checkedAt:now(),...quotes};
- }catch{snapshot.market={status:'provider-unavailable',source:'Tradier sandbox',checkedAt:now()};}
+ }catch{snapshot.market={status:'provider-unavailable',source:'IBKR',checkedAt:now()};}
  return snapshot;
 }
 function replaySnapshot(effective,recorded,bars,source){
@@ -49,15 +49,26 @@ const sync=githubWorkspace({query,fail,connection});
 installAuth(app,{query,json,ok,fail,connection,sync});
 installGithubSync(app,{query,json,fail,connection,sync,validBootstrap});
 const {portfolio,archive}=installResearch(app,{query,json,ok,fail,uid,validSymbol,validDate,dayNY,market});
-app.get('/api/market',c=>c.json({watch}));
+app.get('/api/market',async c=>c.json(await market.market(c.env,c.req.query('mode')==='demo')));
+app.get('/api/fundamentals',async c=>{
+ const symbol=c.req.query('symbol');ok(validSymbol(symbol),'Invalid symbol.');
+ try{return c.json(await market.fundamentals(c.env,symbol));}catch(error){throw fail(error.message,503);}
+});
 app.get('/api/chain',async c=>{
  const symbol=c.req.query('symbol')||'SPY', expiry=c.req.query('expiry');ok(validSymbol(symbol)&&(!expiry||validDate(expiry)),'Invalid symbol or expiration.');
- let chain;try{chain=await market.chain(c.req.query('mode')!=='demo'?c.env.TRADIER_TOKEN:null,symbol,expiry);}catch(e){throw fail(e.message,503);}
+ const start=c.req.query('start'), anchor=c.req.query('anchor'), focus=c.req.query('background')!=='1';
+ ok((start==null||/^\d{1,5}$/.test(start))&&(anchor==null||num(+anchor,.01,1e6)),'Invalid strike window.');
+ let chain;try{chain=await market.chain(c.env,symbol,expiry,{demo:c.req.query('mode')==='demo',focus,start,anchor});}catch(e){throw fail(e.message,503);}
  const settings=JSON.parse(c.get('account').settings);
- if(!chain.stale&&chain.source!=='Simulated'&&settings.autoCapture!==false){
+ if(focus&&!chain.stale&&chain.asOf&&chain.priced>=4&&chain.spot>0&&chain.source!=='Simulated'&&settings.autoCapture!==false){
   // Automatic archival must not add database latency to option-chain requests.
   let execution;try{execution=c.executionCtx;}catch{/* In-process callers do not have an execution context. */}
-  if(execution?.waitUntil)execution.waitUntil(archive(c,chain).catch(e=>console.error('Automatic option capture failed:',e.message)));
+  const captureKey=[uid(c),symbol,chain.expiry,chain.source,Math.floor(Date.parse(chain.asOf)/300000)].join('/');
+  if(execution?.waitUntil&&!captureAttempts.has(captureKey)){
+   if(captureAttempts.size>=500)captureAttempts.delete(captureAttempts.keys().next().value);
+   captureAttempts.set(captureKey,true);
+   execution.waitUntil(archive(c,chain).catch(e=>{captureAttempts.delete(captureKey);console.error('Automatic option capture failed:',e.message);}));
+  }
  }
  return c.json(chain);
 });
@@ -119,7 +130,7 @@ app.post('/api/work/plans',async c=>{
 app.post('/api/work/plans/:id/run',async c=>{
  const b=await json(c),id=c.req.param('id'),account=uid(c),row=await query(c,'SELECT * FROM plans WHERE account=? AND id=?',account,id).first();if(!row)throw fail('Plan not found.',404);
  const p=JSON.parse(row.payload), today=dayNY(), recorded=now();let rows=b.bars;
- if(!rows){try{rows=await market.history(c.env.TRADIER_TOKEN,p.symbol,p.from,today);}catch(e){throw fail(e.message,503);}}
+ if(!rows){try{rows=await market.history(c.env,p.symbol,p.from,today);}catch(e){throw fail(e.message,503);}}
  ok(Array.isArray(rows)&&rows.length<=2500,'Supply up to 2,500 daily bars.');
  const bars=rows.filter(r=>r&&validDate(r.date)&&r.date<today&&![0,6].includes(new Date(r.date+'T00:00:00Z').getUTCDay()));
  ok(bars.length&&new Set(bars.map(r=>r.date)).size===bars.length,'Provide completed weekday bars with unique dates.');
@@ -129,7 +140,7 @@ app.post('/api/work/plans/:id/run',async c=>{
  const tradeId=row.trade||id, long=p.side==='long';
  const result=existing?backfill(p,[{date:existing.effective.slice(0,10),open:p.entry,close:p.entry,high:p.entry,low:p.entry},...bars.filter(x=>x.date>existing.effective.slice(0,10))]):backfill(p,bars);
  if(!result.entry||!p.enabled||b.apply!==true)return c.json({...result,applied:false,note:p.enabled?'Preview only or no trigger.':'Alert-only plan; no fills recorded.'});
- const provenance=b.bars?'Uploaded daily bars':'Tradier daily bars';
+ const provenance=b.bars?'Uploaded daily bars':'IBKR daily bars';
  const stamp=d=>`${d}T12:00:00.000Z`;
  const batch=[];
  if(!existing){const t={symbol:p.symbol,type:'Stock',strategy:long?'Long Stock':'Short Stock',qty:p.qty,fee:p.fee,entries:[{kind:'Custom',name:'Price-level automation'}],legs:[{right:'S',qty:long?1:-1,multiplier:1,premium:result.entry.price}],category:'Automation',tags:'',notes:'Estimated session fill. Exact time unknown.',source:'Historical simulation',risk:Math.abs(p.entry-p.stop)*p.qty,stop:p.stop,target:p.target,context:{provenance,plan:p}};

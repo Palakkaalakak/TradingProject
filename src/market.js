@@ -1,20 +1,20 @@
-import {DAY,dte,expirationTime,model,mid} from '../public/engine.js';
+import {DAY,dte,model,mid} from '../public/engine.js';
 export const watch = {SPY:['SPDR S&P 500 ETF',592.74,.84],QQQ:['Invesco QQQ Trust',515.32,1.12],NVDA:['NVIDIA Corp.',138.27,2.34],AAPL:['Apple Inc.',232.48,-.38],TSLA:['Tesla Inc.',348.16,1.62],IWM:['iShares Russell 2000',224.73,-.22],MSFT:['Microsoft Corp.',428.31,.45],AMD:['Advanced Micro Devices',145.61,-1.06]};
-const arr=v=>Array.isArray(v)?v:v?[v]:[];
-const numeric=(v)=> (typeof v==='number'||typeof v==='string'&&v.trim())&&Number.isFinite(+v)?+v:null;
+
 const benchmarks=['SPY','QQQ','IWM'];
-const quoteFields={last:'last',previousClose:'prevclose',changePct:'change_percentage',open:'open',high:'high',low:'low',bid:'bid',ask:'ask',volume:'volume',averageVolume:'average_volume',week52High:'week_52_high',week52Low:'week_52_low'};
-const quoteText=v=>typeof v==='string'?v.trim().slice(0,200)||null:null;
+const quoteFields=['last','previousClose','changePct','open','high','low','bid','ask','volume','averageVolume','week52High','week52Low'];
+const unavailable='IB bridge is unavailable. Start Trading on the PC running IB Gateway or TWS.';
+export const hasIB=env=>Boolean(/^\d{1,5}$/.test(env?.IB_BRIDGE_PORT??'')&&env?.IB_BRIDGE_SECRET);
 function observedQuote(q,symbol,entryTime){
- const timestamp=numeric(q?.trade_date),last=numeric(q?.last);
- const observedAt=timestamp>0&&timestamp<=8.64e15?new Date(timestamp).toISOString():null;
- const status=observedAt&&timestamp>entryTime?'after-entry':!observedAt||!(last>0)?'missing':entryTime-timestamp>30*60000?'stale':'delayed';
- const fields=status==='after-entry'?{}:q;
- return {symbol,status,observedAt,...Object.fromEntries(Object.entries(quoteFields).map(([key,field])=>[key,numeric(fields?.[field])]))};
+ // Prefer the exchange trade timestamp; without it a server receipt is not evidence of a trade time.
+ const timestamp=q?.tradeTime, observedAt=timestamp>0?new Date(timestamp).toISOString():null;
+ const status=timestamp>entryTime?'after-entry':!(q?.last>0)||!timestamp?'missing':
+  entryTime-timestamp>1800000?'stale':q.dataType?.toLowerCase()||'missing';
+ return {symbol,status,observedAt,source:'IBKR',...Object.fromEntries(quoteFields.map(key=>[key,status==='after-entry'?null:q?.[key]??null]))};
 }
 function expiries(now){const day=new Date(now);return Array.from({length:12},(_,i)=>new Date(now+DAY*((5-day.getUTCDay()+7)%7+7*(i+1))).toISOString().slice(0,10));}
 export function simulated(symbol,expiry,now=Date.now()){
- const meta=watch[symbol]; if(!meta)throw Error('No demo chain for this symbol. Configure Tradier for additional symbols.');
+ const meta=watch[symbol]; if(!meta)throw Error('No demo chain for this symbol. Connect IB for additional symbols.');
  const [,spot,change]=meta, dates=expiries(now); expiry||=dates[3]; if(!dates.includes(expiry))throw Error('Expiration unavailable.');
  const step=spot>200?5:2.5, center=Math.round(spot/step)*step;
  const rows=Array.from({length:41},(_,i)=>center+(i-20)*step).filter(k=>k>0).flatMap(strike=>['C','P'].map(right=>{
@@ -23,31 +23,57 @@ export function simulated(symbol,expiry,now=Date.now()){
  }));
  return {symbol,spot,change,dates,expiry,rows,source:'Simulated',asOf:new Date(now).toISOString()};
 }
-export function tradierChain(raw,expiry){return arr(raw.options?.option).map(o=>({id:o.symbol,expiry,strike:numeric(o.strike),right:{call:'C',put:'P'}[o.option_type],bid:numeric(o.bid),ask:numeric(o.ask),last:numeric(o.last),iv:numeric(o.greeks?.mid_iv),delta:numeric(o.greeks?.delta),theta:numeric(o.greeks?.theta),gamma:numeric(o.greeks?.gamma),vega:numeric(o.greeks?.vega),rho:numeric(o.greeks?.rho),bidSize:numeric(o.bidsize),askSize:numeric(o.asksize),bidTime:numeric(o.bid_date),askTime:numeric(o.ask_date),greeksTime:typeof o.greeks?.updated_at==='string'?o.greeks.updated_at:null,volume:numeric(o.volume),oi:numeric(o.open_interest),multiplier:numeric(o.contract_size),quoteTime:numeric(o.trade_date),source:'Tradier sandbox'})).filter(o=>o.id&&o.strike>0&&o.right&&o.multiplier===100);}
-export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now()}={}){
- const cache=new Map(), pending=new Map(); let active=0;
- const remember=(key,task,ttl)=>{const prior=cache.get(key); if(prior&&now()-prior.time<ttl)return Promise.resolve({...prior.value,cache:'hit'});
-  if(pending.has(key))return pending.get(key);
-  const work=Promise.resolve().then(task).then(value=>{if(cache.size>=250)cache.delete(cache.keys().next().value);cache.set(key,{value,time:now()});return {...value,cache:'miss'};}).catch(error=>{if(prior&&now()-prior.time<300000)return {...prior.value,stale:true,cache:'stale',warning:error.message};throw error;}).finally(()=>pending.delete(key));pending.set(key,work);return work;};
- async function get(token,path,params,timeout=8000){if(active>=16)throw Error('Provider busy; try again shortly.'); active++;try{
-  const r=await fetcher(`https://sandbox.tradier.com/v1/markets/${path}?${new URLSearchParams(params)}`,{headers:{Authorization:`Bearer ${token}`,Accept:'application/json'},signal:AbortSignal.timeout(timeout),redirect:'error'});
-  if(!r.ok)throw Error(`Tradier returned HTTP ${r.status}.`);return await r.json();
- }finally{active--;}}
- async function metadata(token,symbol){return remember('meta:'+symbol,async()=>{const [exp,quote]=await Promise.all([get(token,'options/expirations',{symbol,includeAllRoots:false}),get(token,'quotes',{symbols:symbol})]);const dates=arr(exp.expirations?.date).filter(d=>expirationTime(d)>now()).sort();const q=arr(quote.quotes?.quote)[0];const spot=numeric(q?.last);if(!(spot>0)||!dates.length)throw Error('No priced underlying or listed expirations from Tradier.');return {symbol,dates,spot,change:numeric(q.change_percentage),spotTime:numeric(q.trade_date),source:'Tradier sandbox (delayed)'};},60000);}
- return {async entryQuotes(token,symbol,effective){
-  const symbols=[...new Set([symbol,...benchmarks])];
-  if(!token){
-   const demo=s=>Object.hasOwn(watch,s)?{symbol:s,status:'simulated',observedAt:null,last:watch[s][1],changePct:watch[s][2]}:{symbol:s,status:'missing',observedAt:null};
-   return {source:'Simulated reference',security:demo(symbol),benchmarks:benchmarks.map(demo),company:Object.hasOwn(watch,symbol)?{name:watch[symbol][0],source:'Demo reference'}:null};
+
+export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now(),pause=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+ async function get(env,path,params={},timeout=3000){
+  if(!hasIB(env))throw Error(unavailable);
+  let response;
+  try{response=await fetcher(`http://127.0.0.1:${env.IB_BRIDGE_PORT}/${path}?${new URLSearchParams(params)}`,{
+   headers:{Authorization:`Bearer ${env.IB_BRIDGE_SECRET}`},signal:AbortSignal.timeout(timeout),redirect:'error'
+  });}catch{throw Error(unavailable);}
+  const data=await response.json();
+  if(!response.ok)throw Error(data.error||unavailable);
+  return data;
+ }
+ const demoCache=new Map();
+ async function chain(env,symbol,expiry,{demo=false,focus=false,start,anchor,scan=false}={}){
+  if(demo){
+   const key=`${symbol}/${expiry||''}`, prior=demoCache.get(key);
+   if(prior&&now()-prior.time<60000)return {...prior.data,cache:'hit'};
+   const data=simulated(symbol,expiry,now());
+   if(demoCache.size>=64)demoCache.delete(demoCache.keys().next().value);
+   demoCache.set(key,{time:now(),data});return {...data,cache:'miss',priced:data.rows.length};
   }
-  const raw=await get(token,'quotes',{symbols:symbols.join(',')},2500);
-  const quotes=new Map(arr(raw.quotes?.quote).map(q=>[q?.symbol,q]));
-  const q=quotes.get(symbol), entryTime=Date.parse(effective);
-  return {source:'Tradier sandbox',security:observedQuote(q,symbol,entryTime),benchmarks:benchmarks.map(s=>observedQuote(quotes.get(s),s,entryTime)),company:q?{name:quoteText(q.description),type:quoteText(q.type),exchange:quoteText(q.exch),source:'Tradier sandbox'}:null};
- },async chain(token,symbol,expiry){
-  if(!token)return remember('demo:'+symbol+':'+(expiry||'default'),()=>simulated(symbol,expiry,now()),60000);
-  const meta=await metadata(token,symbol);expiry||=meta.dates.find(x=>dte(x,now())>=25)||meta.dates[0];if(!meta.dates.includes(expiry))throw Error('Expiration unavailable.');
-  const data=await remember('chain:'+symbol+':'+expiry,async()=>{const rows=tradierChain(await get(token,'options/chains',{symbol,expiration:expiry,greeks:true}),expiry);if(!rows.length)throw Error('No standard contracts returned for this expiration.');return {rows,asOf:new Date(now()).toISOString()};},60000);
-  return {...meta,...data,expiry,stale:Boolean(meta.stale||data.stale),priced:data.rows.filter(o=>mid(o)!==null).length};
- },async history(token,symbol,start,end){if(!token)throw Error('Configure a Tradier sandbox token, or upload daily bars.');return arr((await get(token,'history',{symbol,start,end,interval:'daily'})).history?.day);}};
+  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),focus:Number(focus),scan:Number(scan)},34000);
+  return {...data,priced:data.rows.filter(o=>mid(o)!==null).length};
+ }
+ return {chain,
+  async scanChain(env,symbol,expiry,demo){
+   let result=await chain(env,symbol,expiry,{demo,scan:true});
+   for(let i=0;!demo&&i<6&&result.rows.filter(row=>row.delta!=null&&row.bid>0&&row.ask>=row.bid).length<4;i++){
+    await pause(400);result=await chain(env,symbol,result.expiry,{start:result.start,scan:true});
+   }
+   if(!demo&&!(result.spot>0))throw Error('IB has not provided an underlying price.');
+   return result;
+  },
+  async market(env,demo=false){
+   const [status,quotes]=await Promise.all([get(env,'status',{},1000).catch(()=>({connected:false,status:hasIB(env)?'Disconnected':'Unavailable'})),
+    demo?{}:get(env,'quotes',{symbols:Object.keys(watch).join(','),cached:1},1000).catch(()=>({}))]);
+   return {ib:status,watch:Object.fromEntries(Object.entries(watch).map(([s,[name,demoPrice,demoChange]])=>{
+    const q=quotes[s];return [s,demo?[name,demoPrice,demoChange,'Simulated']:[q?.name||name,q?.spot??null,q?.changePct??null,q?.dataType]];
+   }))};
+  },
+  async entryQuotes(env,symbol,effective,demo=false){
+   if(demo){
+    const reference=s=>Object.hasOwn(watch,s)?{symbol:s,status:'simulated',last:watch[s][1],changePct:watch[s][2]}:{symbol:s,status:'missing'};
+    return {source:'Simulated reference',security:reference(symbol),benchmarks:benchmarks.map(reference),company:Object.hasOwn(watch,symbol)?{name:watch[symbol][0],source:'Demo reference'}:null};
+   }
+   const quotes=await get(env,'quotes',{symbols:[...new Set([symbol,...benchmarks])].join(',')},2000);
+   const q=quotes[symbol], at=Date.parse(effective);
+   return {source:'IBKR',security:observedQuote(q,symbol,at),benchmarks:benchmarks.map(s=>observedQuote(quotes[s],s,at)),
+    company:q?{name:q.name||null,type:'stock',exchange:q.exchange||null,source:'IBKR'}:null};
+  },
+  history:(env,symbol,start,end)=>get(env,'history',{symbol,start,end},24000),
+  fundamentals:(env,symbol)=>get(env,'fundamentals',{symbol},14000)
+ };
 }

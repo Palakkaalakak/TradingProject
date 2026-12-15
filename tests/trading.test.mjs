@@ -4,26 +4,29 @@ import {presets,profile,pnl,mid,model,expirationTime,createSpread,sizeTrade,back
 
 test('entry quotes preserve provenance and exclude stale, undated and future quotes from movement groups',async()=>{
  const effective='2026-12-02T16:00:00Z',at=Date.parse(effective);
- const q={last:'100.25',change_percentage:'0',volume:'500',average_volume:'700',trade_date:at-15*60000};
- const client=marketClient({fetcher:async url=>{
+ const env={IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'};
+ const q={last:100.25,changePct:0,volume:500,averageVolume:700,tradeTime:at-15*60000,dataType:'Delayed'};
+ const client=marketClient({fetcher:async (url,options)=>{
+  assert.equal(new URL(url).origin,'http://127.0.0.1:43210');
   assert.equal(new URL(url).searchParams.get('symbols'),'AAPL,SPY,QQQ,IWM');
-  return Response.json({quotes:{quote:[{...q,symbol:'AAPL',type:'stock',exch:'Q',description:'Apple Inc.'},{...q,symbol:'SPY',trade_date:at-31*60000},{...q,symbol:'QQQ',trade_date:at+1},{...q,symbol:'IWM',trade_date:null}]}});
+  assert.equal(options.headers.Authorization,'Bearer test');
+  return Response.json({AAPL:{...q,name:'Apple Inc.',exchange:'NASDAQ'},SPY:{...q,tradeTime:at-31*60000},QQQ:{...q,tradeTime:at+1},IWM:{...q,tradeTime:null}});
  }});
- const {company,...market}=await client.entryQuotes('mock','AAPL',effective);
- assert.deepEqual(company,{name:'Apple Inc.',type:'stock',exchange:'Q',source:'Tradier sandbox'});
+ const {company,...market}=await client.entryQuotes(env,'AAPL',effective);
+ assert.deepEqual(company,{name:'Apple Inc.',type:'stock',exchange:'NASDAQ',source:'IBKR'});
  assert.equal(market.security.status,'delayed');assert.equal(market.security.changePct,0);assert.equal(market.security.volume,500);
  assert.deepEqual(market.benchmarks.map(q=>q.status),['stale','after-entry','missing']);
  assert.equal(market.benchmarks[1].last,null);
- assert.deepEqual(entryGroups({company,market},'symbolMove'),['Within ±0.25% · Tradier delayed']);
- assert.deepEqual(entryGroups({company,market},'benchmarkMove'),['Not captured']);
- const demo=await client.entryQuotes(null,'UNKNOWN',effective);
+ assert.deepEqual(entryGroups({company,market},'symbolMove'),['Within ±0.25% · IBKR delayed']);
+ assert.deepEqual(entryGroups({market},'benchmarkMove'),['Not captured']);
+ const demo=await client.entryQuotes(null,'UNKNOWN',effective,true);
  assert.equal(demo.security.status,'missing');assert.equal(demo.company,null);
  assert.deepEqual(entryGroups({market:demo},'benchmarkMove'),['Up 0.25–1% · Simulated reference']);
  assert.deepEqual(entryGroups(null,'sector'),['Not captured']);
  assert.deepEqual(entryGroups({timeNY:null},'timeNY'),['Not captured']);
  assert.deepEqual(entryGroups({timeNY:'09:29:59'},'timeNY'),['Before 9:30']);
 });
-import {marketClient,simulated,tradierChain,watch} from '../src/market.js';
+import {marketClient,simulated,watch} from '../src/market.js';
 const date='2026-12-18', later='2027-01-15', now=Date.parse('2026-12-02T15:00:00Z');
 const leg=(right,strike,qty,premium,expiry=date)=>({right,strike,qty,premium,expiry,multiplier:100});
 test('vertical payoff uses transaction sign and contract size',()=>{
@@ -56,23 +59,33 @@ test('stock replay handles gaps, ambiguity and reversed chronology',()=>{
  const short={...p,side:'short',target:90,stop:105};assert.equal(backfill(short,[{...a,open:102},{...b,high:103,low:89}]).exit.price,90);
  assert.equal(backfill(p,[{...a,low:null}]).entry,null);assert.equal(backfill(p,[a]).exit,null);
 });
-test('provider parser keeps missing data and rejects nonstandard multipliers',()=>{
- const raw={symbol:'X',strike:'100',contract_size:100,bid:0,ask:3,last:null,option_type:'call'};
- const rows=tradierChain({options:{option:[raw,{...raw,contract_size:10},{...raw,symbol:'Y',bid:4,ask:3,last:3.3}]}},date);
- assert.equal(rows.length,2);assert.equal(mid(rows[0]),null);assert.equal(mid(rows[1]),3.3);assert.equal(rows[0].iv,null);
-});
-test('provider single-flight, warm reuse, stale fallback and stale cutoff',async()=>{
- let requests=0, timestamp=now, outage=false;
- const client=marketClient({now:()=>timestamp,fetcher:async url=>{requests++;if(outage)return new Response('',{status:429});
-  const payload=url.includes('expirations')?{expirations:{date:[date,later]}}:url.includes('quotes')?{quotes:{quote:{last:100}}}:{options:{option:{symbol:'C1',option_type:'call',strike:100,contract_size:100,bid:1,ask:2}}};return Response.json(payload);}});
- const [a,b]=await Promise.all([client.chain('mock','SPY'),client.chain('mock','SPY')]);assert.equal(requests,3);assert.equal(a.priced,1);assert.deepEqual(a,b);
- assert.equal((await client.chain('mock','SPY')).cache,'hit');assert.equal(requests,3);
- timestamp+=61000;outage=true;assert.equal((await client.chain('mock','SPY')).stale,true);
- timestamp+=301000;await assert.rejects(client.chain('mock','SPY'),/429/);
+test('IB read paths preserve incremental ticks; outages never fall back to simulation',async()=>{
+ const env={IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'};
+ let calls=0;
+ const client=marketClient({fetcher:async url=>{
+  const request=new URL(url);
+  if(request.pathname==='/status')return Response.json({connected:true,status:'Connected'});
+  if(request.pathname==='/quotes')return Response.json({SPY:{spot:525,changePct:0,dataType:'Live'}});
+  if(request.pathname==='/fundamentals')return Response.json({source:'IBKR Gateway',data:{EPS:5}});
+  if(request.pathname==='/history')return Response.json([{date,close:525}]);
+  assert.equal(request.searchParams.get('start'),'20');
+  assert.equal(request.searchParams.get('focus'),'1');
+  if(++calls>2)return Response.json({error:'IB is disconnected.'},{status:503});
+  return Response.json({spot:525,rows:[{bid:calls===1?null:1,ask:calls===1?null:2,last:null}]});
+ }});
+ assert.equal((await client.chain(env,'SPY',date,{start:20,focus:true})).priced,0);
+ assert.equal((await client.chain(env,'SPY',date,{start:20,focus:true})).priced,1);
+ await assert.rejects(client.chain(env,'SPY',date,{start:20,focus:true}),/disconnected/);
+ await assert.rejects(client.chain({},'SPY'),/bridge is unavailable/);
+ const state=await client.market(env);assert.equal(state.ib.connected,true);
+ assert.deepEqual(state.watch.SPY.slice(1),[525,0,'Live']);
+ const missing=await client.market({});assert.equal(missing.ib.connected,false);assert.equal(missing.watch.SPY[1],null);
+ assert.deepEqual(await client.history(env,'SPY',date,date),[{date,close:525}]);
+ assert.equal((await client.fundamentals(env,'AAPL')).data.EPS,5);
 });
 test('measured demo cold/warm matrix: all symbols and all expirations',async t=>{
  const client=marketClient({now:()=>now}), cold=[],warm=[];
- for(const symbol of Object.keys(watch)){const initial=await client.chain(null,symbol);for(const expiry of initial.dates){let start=performance.now();const a=await client.chain(null,symbol,expiry);cold.push(performance.now()-start);start=performance.now();const b=await client.chain(null,symbol,expiry);warm.push(performance.now()-start);assert.equal(a.cache,'miss');assert.equal(b.cache,'hit');assert.ok(a.rows.length>=36);}}
+ for(const symbol of Object.keys(watch)){const initial=await client.chain(null,symbol,undefined,{demo:true});for(const expiry of initial.dates){let start=performance.now();const a=await client.chain(null,symbol,expiry,{demo:true});cold.push(performance.now()-start);start=performance.now();const b=await client.chain(null,symbol,expiry,{demo:true});warm.push(performance.now()-start);assert.equal(a.cache,'miss');assert.equal(b.cache,'hit');assert.ok(a.rows.length>=36);}}
  assert.ok(Math.max(...cold)<60000);assert.ok(warm.reduce((a,b)=>a+b)<cold.reduce((a,b)=>a+b));
  t.diagnostic(`${cold.length} symbol-expiry pairs; cold max ${Math.max(...cold).toFixed(2)} ms; warm max ${Math.max(...warm).toFixed(2)} ms (in-process)`);
 });

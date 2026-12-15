@@ -1,0 +1,109 @@
+"""Deterministic bridge tests; no IB credentials or network required."""
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+import runpy
+import sqlite3
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace as NS
+import unittest
+
+from ib_async import IB, Option, Stock
+
+bridge = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'tools' / 'ib-gateway.py'))
+Gateway = bridge['Gateway']
+
+
+class MockIB(IB):
+    def __init__(self):
+        super().__init__()
+        self.requests = []
+        self.streamed = []
+        self.cancelled = []
+        self.expiry = (date.today() + timedelta(days=30)).strftime('%Y%m%d')
+
+    async def reqContractDetailsAsync(self, contract):
+        self.requests.append(contract.secType)
+        await asyncio.sleep(0)
+        if contract.secType == 'STK':
+            return [NS(contract=Stock(contract.symbol, 'SMART', 'USD', conId=1), longName='Test equity')]
+        return [NS(contract=Option(contract.symbol, self.expiry, strike, right, 'SMART', multiplier='100',
+                                   conId=1000 + strike*2 + offset)) for strike in range(70, 131)
+                for offset, right in enumerate(('C', 'P'))]
+
+    async def reqSecDefOptParamsAsync(self, symbol, exchange, security_type, con_id):
+        self.requests.append('expirations')
+        return [NS(exchange='SMART', tradingClass=symbol, multiplier='100', expirations=[self.expiry])]
+
+    def reqMktData(self, contract, *args):
+        self.streamed.append(contract.conId)
+        t = self.wrapper.startTicker(len(self.streamed), contract, 'mktData')
+        if contract.secType == 'STK':
+            t.last = 101
+        return t
+
+    def cancelMktData(self, contract):
+        self.cancelled.append(contract.conId)
+        self.wrapper.endTicker(self.ticker(contract), 'mktData')
+
+
+class StreamingTest(unittest.IsolatedAsyncioTestCase):
+    async def test_warm_chain_reads_new_ticks_without_contract_queries_or_resubscription(self):
+        ib = MockIB()
+        gateway = Gateway(ib, ['SPY'])
+        gateway.connected = True
+        a, b = await asyncio.gather(*(gateway.chain('SPY', None, None, True) for _ in range(2)))
+        self.assertEqual(a, b)
+        self.assertEqual(ib.requests, ['STK', 'expirations', 'OPT'])
+        self.assertEqual(len(ib.streamed), 43)
+        self.assertEqual(a['totalStrikes'], 61)
+        self.assertEqual(a['spot'], 101)
+        self.assertTrue(all(row['bid'] is None for row in a['rows']))
+        ticker = gateway.lines[1203]
+        ticker.bid, ticker.ask, ticker.marketDataType = 1, 1.1, 3
+        ticker.modelGreeks = NS(impliedVol=.2, delta=-.4, gamma=.05, theta=-.07, vega=.2)
+        ticker.time = datetime.now(timezone.utc)
+        c = await gateway.chain('SPY', a['expiry'], None, True)
+        row = next(r for r in c['rows'] if r['id'] == '1203')
+        self.assertEqual((row['bid'], row['delta'], row['theta']), (1, -.4, -.07))
+        self.assertEqual(c['dataType'], 'Delayed')
+        self.assertEqual((len(ib.requests), len(ib.streamed)), (3, 43))
+        gateway.drop()
+        with self.assertRaisesRegex(ValueError, 'disconnected'):
+            await gateway.chain('SPY', a['expiry'], None, True)
+
+    async def test_strike_paging_stays_within_line_budget_and_releases_old_tickers(self):
+        ib = MockIB()
+        gateway = Gateway(ib, ['SPY'], max_lines=45)
+        gateway.connected = True
+        a = await gateway.chain('SPY', None, 0, True)
+        b = await gateway.chain('SPY', a['expiry'], 200, True)
+        self.assertEqual(b['start'], b['totalStrikes'] - b['windowSize'])
+        self.assertLessEqual(len(gateway.lines), 45)
+        self.assertLessEqual(len(ib.wrapper.tickers), 45)
+        self.assertLessEqual(len(ib.wrapper.reqId2Ticker), 45)
+        self.assertNotIn(1, ib.cancelled)
+        self.assertEqual(ib.requests.count('OPT'), 1)
+
+    async def test_vmi_fallback_and_gateway_statements(self):
+        with TemporaryDirectory(dir='.wrangler') as tmp:
+            path = Path(tmp) / 'cache.sqlite'
+            with sqlite3.connect(path) as db:
+                db.execute('CREATE TABLE kv(k,v,ts)')
+                db.execute('INSERT INTO kv VALUES(?,?,?)', ('ibportal:fund:v1:ABC', '{"ttm":{"revenue":40}}', 100))
+                db.execute('INSERT INTO kv VALUES(?,?,?)', ('ibportal:est:v1:ABC', '{"eps_ltg":0.1}', 200))
+            gateway = Gateway(MockIB(), [])
+            result = await gateway.fundamentals('ABC', path)
+            self.assertEqual(result['data']['revenue'], 40)
+            self.assertEqual(result['estimates']['eps_ltg'], .1)
+            self.assertEqual(result['asOf'], '1970-01-01T00:01:40.000+00:00')
+        xml = '''<root><Units>M</Units><AnnualPeriods><FiscalPeriod EndDate="2025-12-31">
+          <Statement><lineItem coaCode="RTLR">50</lineItem><lineItem coaCode="SDBF">4.2</lineItem></Statement>
+          </FiscalPeriod></AnnualPeriods></root>'''
+        statements = bridge['parse_statements'](xml)['annual']
+        self.assertEqual(statements['RTLR'][0]['value'], 50_000_000)
+        self.assertEqual(statements['SDBF'][0]['value'], 4.2)
+
+
+if __name__ == '__main__':
+    unittest.main()

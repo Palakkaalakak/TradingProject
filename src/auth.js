@@ -78,13 +78,13 @@ export function installAuth(app,{query,json,ok,fail,connection,sync}){
   await requireConnection(c);await next();
   if(localWorkspace(c)&&c.req.path.startsWith('/api/work/')&&c.res.ok&&!['GET','HEAD'].includes(c.req.method))await sync.published(c);
  };
- for(const path of ['/api/market','/api/chain','/api/work/*'])app.use(path,requireAccount);
+ for(const path of ['/api/market','/api/chain','/api/fundamentals','/api/work/*'])app.use(path,requireAccount);
  app.get('/api/session',async c=>{
   const a=c.get('account'), config=await getInstall(c);
   let github=null;
   if(a&&ownerServer(c)){try{await requireConnection(c);}catch(e){if(e.status!==428)throw e;github=e.message;}}
   return c.json({github,user:a?{username:a.username,role:a.role,actor:a.actor_username,settings:JSON.parse(a.settings)}:null,
-   provider:Boolean(a&&c.env.TRADIER_TOKEN),setup:!config,setupAllowed:!config&&bootstrapAllowed(c),
+   setup:!config,setupAllowed:!config&&bootstrapAllowed(c),
    localhost:localWorkspace(c),joinAllowed:localWorkspace(c)&&bootstrapAllowed(c)&&!config&&!await query(c,'SELECT 1 FROM accounts LIMIT 1').first(),registration:config?.registration===1});
  });
  app.post('/api/auth/:action',async c=>{

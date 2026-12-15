@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-15 — IB Gateway quotes, options, and fundamentals
+
+- **Author:** AI coding assistant.
+- **Changes:** Removed the Tradier integration from market watch, entry snapshots, option chains, scanner, and daily-bar replay. The launcher now starts a read-only IB bridge, with reconnect, warm stock/option subscriptions, cached contract discovery, a capped line pool, and paged strike windows. The browser continuously refreshes visible quotes without replacing active search input, labels IB connection and feed state separately, and never silently falls back to simulation. Fundamentals follow VMI's Gateway-first / IB Fundamentals Explorer-cache fallback. No database reset, account sync change, or broker order routing.
+- **Verification:** Node suite, production build, `git diff --check`, Python bridge tests with mock IB streams and a fixture VMI cache, Chromium desktop/mobile smoke with mock ticks and reconnect, and a Workerd-to-real-loopback-bridge check (authorized disconnected status and unauthorized rejection).
+- **Open:** No logged-in IB session, populated user VMI cache, real market data latency or entitlement coverage, or native Windows launch was verified here. IB determines which quotes and Greeks it publishes; blank fields are not fabricated.
+
 ## 2026-12-08 — Localhost reset, keyboard-only administration, and keyless GitHub sync
 
 - **Author:** AI coding assistant.

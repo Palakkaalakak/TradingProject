@@ -37,20 +37,19 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   return c.json({ok:true});
  });
  async function archive(c,chain){
-  if(chain.stale)throw fail('A stale chain cannot be saved as a new observation.',409);
+  if(chain.stale||!chain.asOf||!(chain.spot>0)||(!chain.priced&&chain.source!=='Simulated'))throw fail('There are no current priced contracts to capture.',409);
   const {rows,symbol,expiry,source,asOf,spot,spotTime,change}=chain;
   const captured=timestamp(), bucket=new Date(Math.floor(Date.parse(asOf)/300000)*300000).toISOString(), id=crypto.randomUUID(), account=uid(c);
   const identity=[account,symbol,expiry,source,bucket];
   const existing=()=>query(c,'SELECT id FROM chain_snapshots WHERE account=? AND symbol=? AND expiry=? AND source=? AND bucket=?',...identity).first();
   const prior=await existing();if(prior)return {id:prior.id,duplicate:true};
-  const details=JSON.stringify({spotTime:spotTime??null,change:change??null,contracts:rows.length,schema:1});
+  const details=JSON.stringify({spotTime:spotTime??null,change:change??null,contracts:rows.length,strikeStart:chain.start??null,totalStrikes:chain.totalStrikes??null,schema:1});
   const batch=[query(c,'INSERT INTO chain_snapshots(id,account,symbol,expiry,source,bucket,as_of,captured,spot,details) VALUES (?,?,?,?,?,?,?,?,?,?)',id,...identity,asOf,captured,spot,details)];
   // Smaller rows avoid the per-value D1 limit without dropping quoted strikes.
   for(let i=0;i<rows.length;i+=125)batch.push(query(c,'INSERT INTO snapshot_chunks VALUES (?,?,?)',id,i/125,JSON.stringify(rows.slice(i,i+125))));
   try{await c.env.DB.batch(batch);}catch(error){if(unique(error)){const other=await existing();if(other)return {id:other.id,duplicate:true};}throw error;}
   return {id,duplicate:false};
  }
- const chainFor=(c,symbol,expiry,mode)=>market.chain(mode==='demo'?null:c.env.TRADIER_TOKEN,symbol,expiry);
  app.get('/api/work/snapshots',async c=>{
   const symbol=c.req.query('symbol')||'',before=c.req.query('before')||'9999',cursor=c.req.query('cursor')||'~';
   ok(!symbol||validSymbol(symbol),'Invalid symbol.');
@@ -68,8 +67,8 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   return c.json({snapshot:{...metadata,...JSON.parse(details),rows:results.flatMap(r=>JSON.parse(r.rows))}});
  });
  app.post('/api/work/snapshots',async c=>{
-  const b=await json(c);ok(validSymbol(b.symbol)&&validDate(b.expiry)&&['auto','demo'].includes(b.mode),'Choose a symbol, expiration and feed.');
-  let chain;try{chain=await chainFor(c,b.symbol,b.expiry,b.mode);}catch(error){throw fail(error.message,503);}
+  const b=await json(c);ok(validSymbol(b.symbol)&&validDate(b.expiry)&&['auto','demo'].includes(b.mode)&&(b.start==null||Number.isInteger(b.start)&&b.start>=0&&b.start<=99999),'Choose a symbol, expiration and feed.');
+  let chain;try{chain=await market.chain(c.env,b.symbol,b.expiry,{demo:b.mode==='demo',start:b.start});}catch(error){throw fail(error.message,503);}
   return c.json(await archive(c,chain),201);
  });
  app.post('/api/work/scan',async c=>{
@@ -80,14 +79,14 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   await Promise.all([
    b.kind!=='options'&&(async()=>{
     try{
-     const day=dayNY(), records=b.bars??await market.history(c.env.TRADIER_TOKEN,b.symbol,scanStart(day),day), bars=normalizedBars(records,day);
+     const day=dayNY(), records=b.bars??await market.history(c.env,b.symbol,scanStart(day),day), bars=normalizedBars(records,day);
      if(bars.length<2)throw Error('At least two completed weekday bars are required.');
-     result.price={source:b.bars?'User-supplied bars':'Tradier daily bars',asOf:bars.at(-1).date,hits:priceScan(bars),bars:bars.slice(-50)};
+     result.price={source:b.bars?'User-supplied bars':'IBKR daily bars',asOf:bars.at(-1).date,hits:priceScan(bars),bars:bars.slice(-50)};
     }catch(error){result.price={error:error.message};}
    })(),
    b.kind!=='price'&&(async()=>{
     try{
-     const chain=await chainFor(c,b.symbol,b.expiry,b.mode);
+     const chain=await market.scanChain(c.env,b.symbol,b.expiry,b.mode==='demo');
      result.options={expiry:chain.expiry,asOf:chain.asOf,source:chain.source,spot:chain.spot,stale:Boolean(chain.stale),...optionScan(chain)};
     }catch(error){result.options={error:error.message};}
    })()

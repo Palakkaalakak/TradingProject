@@ -41,3 +41,5 @@ body[data-focus="tab"] #main{max-width:none}
 body[data-focus="payoff"] .chart-wrap,body[data-focus="analytics"] .history-curve{position:fixed;inset:0;z-index:15;overflow:auto;background:var(--panel);border-radius:0;margin:0;padding:clamp(12px,4vw,44px)}
 body[data-focus="payoff"] .chart-wrap .focus-exit,body[data-focus="analytics"] .history-curve .focus-exit{display:inline-flex}
 body[data-focus="payoff"] .payoff-svg,body[data-focus="analytics"] .history-curve svg{display:block;width:100%;height:auto;max-height:72vh}
+
+.mode-pill[data-connected="false"]{color:var(--muted);background:var(--raised);border-color:var(--line)}.mode-pill[data-connected="false"] .live-dot{background:var(--dim)}
