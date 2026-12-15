@@ -3,7 +3,7 @@ const tables={
  accounts:'id username digest salt role settings disabled legacy_login',
  installation:'id owner registration first_digest first_salt second_digest second_salt',
  account_events:'id actor workspace action recorded',
- collections:'id account kind name symbols',
+ collections:'id account kind name symbols scan_profiles',
  trades:'id account effective recorded payload portfolio',
  exits:'trade effective recorded payload',
  audit:'id account trade actor action recorded reason snapshot',
@@ -164,6 +164,8 @@ export function githubWorkspace({query,fail,connection}){
    if(bytes.length>limit)throw Error('Workspace too large');
    data=JSON.parse(decoder.decode(await transform(bytes,new DecompressionStream('gzip'),expandedLimit)));
   }catch{throw fail('The GitHub workspace file could not be read.');}
+  // Older v3 backups predate watchlist strategy profiles.
+  if(data?.version===3&&Array.isArray(data.tables?.collections))data.tables.collections=data.tables.collections.map(row=>Array.isArray(row)&&row.length===5?[...row,'[]']:row);
   if(data?.version!==3||!schema.every(([table,cols])=>Array.isArray(data.tables?.[table])&&data.tables[table].every(row=>Array.isArray(row)&&row.length===cols.length&&row.every(x=>x===null||typeof x==='string'||typeof x==='number')))||data.tables.installation.length!==1||!data.tables.installation[0].slice(3).every(v=>typeof v==='string'&&hexKey.test(v)))throw fail('This GitHub workspace uses an unsupported format.');
   const batch=[query(c,'UPDATE workspace_sync SET revision=CASE WHEN revision=? AND remote_sha IS ? THEN revision ELSE -1 END WHERE id=1',local.revision,local.remote_sha)];
   for(const table of ['sessions','admin_challenges',...Object.keys(tables).reverse()])batch.push(query(c,`DELETE FROM ${table}`));

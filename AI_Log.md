@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-15 — Strategy watchlists and full-universe research scanner
+
+- **Author:** AI coding assistant.
+- **Changes:** Added course-linked playbooks and a tagged watchlist builder, union/intersection, duplication, deletion and scan prefill. Expanded daily scans to manual lists, saved lists and the dated 503-symbol S&P 500 snapshot. Added focused rules, broad prefilters, indicator/strategy controls, progress, stop/resume/retry, evidence, exports and watchlist/paper-ticket handoffs. Migration 0010 and GitHub backup handling preserve strategy tags. The three course references already existed; no duplicate upload was added.
+- **Verification:** All 38 tests, production build, `git diff --check` and isolated local D1 migration. Five Chromium fidelity views covered strategy search/keyboard focus, combined watchlists, index/sector setup, uploaded-bar evidence/export, and mobile shortlist/ticket navigation. A separate mocked-provider pass verified all 503 tickers, stop/resume and retry.
+- **Open:** No real Tradier token was used for a full-index scan. Focused signals approximate selected daily-bar rules rather than reproducing all visual/context criteria. The index snapshot needs periodic refresh; older PC clients must update before reading backups newly written with strategy tags.
+
 ## 2026-12-08 — Localhost reset, keyboard-only administration, and keyless GitHub sync
 
 - **Author:** AI coding assistant.

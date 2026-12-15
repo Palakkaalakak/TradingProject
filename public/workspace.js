@@ -1,7 +1,8 @@
 import {money,pnl,presets} from './engine.js';
 import {entries,quoteComparison,strategyGuide} from './research.js';
 
-const symbols=text=>[...new Set(text.toUpperCase().split(/[\s,]+/).filter(Boolean))];
+import {profiles,manualCourse,parseSymbols,combineSymbols,MAX_SYMBOLS} from './setups.js';
+import {scannerUI} from './scanner.js';
 export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,api,render,route,toast,profit,refreshWork,tradeDialog,switchWorkspace,openScanChain}){
  const portfolios=()=>state.collections.filter(c=>c.kind==='portfolio');
  const portfolioName=id=>portfolios().find(c=>c.id===id)?.name??'Unassigned';
@@ -11,16 +12,28 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
   const link=document.createElement('a');link.href=url;link.download=filename;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
- function collectionDialog(kind,item){
-  const d=dialog(item?`Edit ${kind}`:`New ${kind}`,'Changes apply only to this workspace.',`${field('name','Name',item?.name,'text','required maxlength="64"')}${kind==='watchlist'?`<label>Symbols (up to 24, separated by spaces or commas)<textarea name="symbols">${esc(item?.symbols.join(', ')??'')}</textarea></label>`:''}${submit('Save')}`,async b=>{
-   await api(`work/collections${item?'/'+item.id:''}`,item?'PUT':'POST',{name:b.name,kind,symbols:symbols(b.symbols??'')});
-   await refreshWork();d.close();render();toast('Collection saved.');
+ function collectionDialog(kind,item,draft={}){
+  const watch=kind==='watchlist', values=item??draft, selected=values.profiles??[];
+  const lists=state.collections.filter(c=>c.kind==='watchlist'&&c.id!==item?.id);
+  const d=dialog(item?`Edit ${kind}`:watch?'Watchlist builder':'New portfolio',watch?'Tag one or more strategies, then enter tickers or combine existing lists. Tags prefill the scanner.':'Changes apply only to this workspace.',`${field('name','Name',values.name,'text','required maxlength="64"')}${watch?`
+   <details class="scan-details" ${selected.length?'open':''}><summary>Strategy profiles</summary><div class="scan-profile-picker">${profiles.map(p=>`<label class="check"><input type="checkbox" name="profile" value="${p.id}" ${selected.includes(p.id)?'checked':''}> ${esc(p.name)}</label>`).join('')}</div></details>
+   ${lists.length?`<details class="scan-details"><summary>Combine saved lists</summary><p class="scan-muted">Combine by union or intersection, then include any tickers entered below. The source lists stay unchanged.</p><label>Combine using<select name="combine" aria-label="Combine using"><option value="any">Union · include any list</option><option value="all">Intersection · require every list</option></select></label><div class="scan-profile-picker">${lists.map(c=>`<label class="check"><input name="source" type="checkbox" value="${esc(c.id)}"> ${esc(c.name)} (${c.symbols.length})</label>`).join('')}</div><label class="check"><input type="checkbox" name="inherit" checked> Also include the source lists’ strategy tags</label></details>`:''}
+   <label>Tickers (space, comma or semicolon separated)<textarea name="symbols" rows="4" maxlength="${MAX_SYMBOLS*11}">${esc(values.symbols?.join(', ')??'')}</textarea></label><p class="scan-muted" id="watchlist-preview" role="status"></p><ul class="scan-muted" id="watchlist-checklist"></ul>`:''}${submit(watch?'Save watchlist':'Save')}`,async (b,f)=>{
+   const contents=watch?preview(f):{symbols:[],profiles:[]};
+   await api(`work/collections${item?'/'+item.id:''}`,item?'PUT':'POST',{name:b.name,kind,...contents});
+   await refreshWork();d.close();render();toast(watch?'Watchlist saved.':'Portfolio saved.');
   });
+  function preview(f){
+   const form=new FormData(f), sources=form.getAll('source').map(id=>lists.find(c=>c.id===id)).filter(Boolean);
+   return {symbols:combineSymbols([parseSymbols(form.get('symbols')),combineSymbols(sources.map(c=>c.symbols),form.get('combine'))]),profiles:combineSymbols([form.getAll('profile'),form.has('inherit')?sources.flatMap(c=>c.profiles):[]])};
+  }
+  if(watch){const f=$('form',d);const update=()=>{const previewed=preview(f);$('#watchlist-preview',d).textContent=`${previewed.symbols.length} unique tickers / ${MAX_SYMBOLS} max · ${previewed.profiles.length} strategy tags`;$('#watchlist-checklist',d).innerHTML=profiles.filter(p=>previewed.profiles.includes(p.id)).map(p=>`<li><a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${esc(p.name)}</a>: ${esc(p.review)}</li>`).join('');};f.addEventListener('input',update);f.addEventListener('change',update);update();}
  }
+ const research=scannerUI({state,$,esc,btn,field,panel,heading,api,render,route,toast,tradeDialog,openScanChain,createWatchlist:d=>collectionDialog('watchlist',null,d),download});
  function collections(){
-  return `${heading('ORGANIZE','Collections','Group paper trades and keep reusable symbol lists.')}${['portfolio','watchlist'].map(kind=>`<section class="panel content-panel">${panel(kind==='portfolio'?'Portfolios':'Watchlists',kind==='portfolio'?'Assign a portfolio from a trade ticket or journal.':'Open symbols in Options Lab or send a list to the scanner.',btn(`New ${kind}`,`new-${kind}`,'primary'))}<div class="inset collection-grid">${state.collections.filter(c=>c.kind===kind).map(c=>{
+  return `${heading('ORGANIZE','Collections','Group paper trades and keep reusable symbol lists.')}${['portfolio','watchlist'].map(kind=>`<section class="panel content-panel">${panel(kind==='portfolio'?'Portfolios':'Watchlists',kind==='portfolio'?'Assign a portfolio from a trade ticket or journal.':'Build single-strategy or combined lists, then scan them again as conditions change.',btn(kind==='portfolio'?'New portfolio':'Build watchlist',`new-${kind}`,'primary'))}<div class="inset collection-grid">${state.collections.filter(c=>c.kind===kind).map(c=>{
    const trades=state.trades.filter(t=>t.portfolio===c.id), closed=trades.filter(t=>t.exit);
-   return `<article class="collection-card"><h3>${esc(c.name)}</h3><p>${kind==='portfolio'?`${trades.length} trades · ${money(closed.reduce((sum,t)=>sum+profit(t),0))} realized`:`${c.symbols.length} symbols`}</p><div class="tool-row">${button('Edit name'+(kind==='watchlist'?' / symbols':''),'edit-collection',c.id)}${kind==='portfolio'?button('Open journal','portfolio-journal',c.id):button('Scan watchlist','scan-watchlist',c.id)}</div>${kind==='watchlist'?`<div class="tool-row">${c.symbols.map(s=>btn(esc(s),'symbol','quiet',`data-symbol="${esc(s)}"`)).join('')}</div>`:''}</article>`;
+   return `<article class="collection-card"><h3>${esc(c.name)}</h3><p>${kind==='portfolio'?`${trades.length} trades · ${money(closed.reduce((sum,t)=>sum+profit(t),0))} realized`:`${c.symbols.length} symbols`}</p><div class="tool-row">${button('Edit name'+(kind==='watchlist'?' / symbols':''),'edit-collection',c.id)}${kind==='portfolio'?button('Open journal','portfolio-journal',c.id):button('Scan watchlist','scan-watchlist',c.id)+button('Duplicate','duplicate-watchlist',c.id)+button('Delete','delete-watchlist',c.id)}</div>${kind==='watchlist'?`<div class="scan-tags">${profiles.filter(p=>c.profiles.includes(p.id)).map(p=>`<span>${esc(p.name)}</span>`).join('')}</div><details class="scan-details"><summary>View tickers</summary><div class="tool-row">${c.symbols.map(s=>btn(esc(s),'symbol','quiet',`data-symbol="${esc(s)}"`)).join('')||'<p>No tickers yet.</p>'}</div></details>`:''}</article>`;
   }).join('')||'<p>Nothing saved yet.</p>'}</div></section>`).join('')}`;
  }
  function admin(){
@@ -28,44 +41,28 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
   const data=state.admin;
   return `${heading('ADMINISTRATION','Account controls',`Operator: ${esc(state.user.actor)} · Selected workspace: ${esc(state.user.username)}`)}${state.localhost?`<section class="panel content-panel">${panel('GitHub sync','Accounts and trades sync through the private repository connected by the administrator.',`<div class="tool-row">${btn('Retry GitHub sync','github-sync','outline')}${btn('Change GitHub token','github-connect','outline')}</div>`)}</section>`:''}<section class="panel content-panel">${panel('Registrations','This does not prevent existing users from signing in.',btn(data.registration?'Pause registrations':'Open registrations','registration','outline'))}<div class="scroll"><table class="records"><thead><tr><th>Account</th><th>Status</th><th>Controls</th></tr></thead><tbody>${data.accounts.map(a=>`<tr><td>${esc(a.username)}</td><td>${a.owner?'Owner':a.disabled?'Disabled':a.needs_password?'Needs new password':'Enabled'}</td><td><div class="tool-row">${!a.disabled&&a.username!==state.user.username?button('Open workspace','admin-open',a.username):''}${!a.owner?button(a.disabled?'Enable':'Disable',a.disabled?'admin-enable':'admin-disable',a.username):''}${button('Reset account password','admin-reset',a.username)}</div></td></tr>`).join('')}</tbody></table></div></section><section class="panel content-panel">${panel('Account audit','Most recent account actions.')}<div class="scroll"><table class="records"><thead><tr><th>Recorded UTC</th><th>Action</th><th>Actor</th><th>Workspace</th></tr></thead><tbody>${data.events.map(e=>`<tr><td>${esc(e.recorded)}</td><td>${esc(e.action)}</td><td>${esc(e.actor)}</td><td>${esc(e.workspace??'Installation')}</td></tr>`).join('')}</tbody></table></div></section>`;
  }
- function evidenceChart(bars){
-  const low=Math.min(...bars.map(b=>b.low)),high=Math.max(...bars.map(b=>b.high));
-  const y=price=>95-(price-low)*84/(high-low||1);
-  return `<svg class="evidence-chart" viewBox="0 0 450 105" role="img" aria-label="Recent completed daily close prices"><polyline class="pay-line" points="${bars.map((b,i)=>`${8+i*434/(bars.length-1)},${y(b.close)}`).join(' ')}"/></svg>`;
- }
- function scanner(){
-  const table=(state.scanResults??[]).map(r=>`<article class="collection-card"><h3>${esc(r.symbol)}</h3>${r.error?`<p>${esc(r.error)}</p>`:''}${r.price?`<h4>Price evidence</h4>${r.price.error?`<p>${esc(r.price.error)}</p>`:`<p>${esc(r.price.source)} · ${esc(r.price.asOf)} · ${r.price.bars.length} displayed bars</p>${evidenceChart(r.price.bars)}<div class="tool-row">${r.price.hits.map((h,i)=>btn(`${esc(h.name)} · ${esc(h.direction)} · ${money(h.level)}`,'scan-ticket','outline',`data-id="${esc(r.symbol)}:${i}"`)).join('')||'<p>No matching price rules.</p>'}</div>`}`:''}${r.options?`<h4>Options evidence</h4>${r.options.error?`<p>${esc(r.options.error)}</p>`:`<p>${esc(r.options.source)}${r.options.stale?' · Stale':''} · ${esc(r.options.expiry)} · ${r.options.near} liquid contracts within 10% of spot · observed ${esc(r.options.asOf)}</p>${r.options.candidates.map(o=>`<p><b>${esc(o.name)}</b> · strikes ${o.strikes.map(money).join(' / ')} · conservative credit ${money(o.credit*100)} per spread</p>`).join('')||'<p>No verified spread candidate from the available quotes and delta.</p>'}${btn('Open this chain','scan-chain','quiet',`data-id="${esc(r.symbol)}"`)}`}`:''}</article>`).join('');
-  return `${heading('SETUP RESEARCH','Scanner','Screen a ticker list for PAM, technical and options patterns. Results are candidates for manual review.')}
-  <section class="panel content-panel">${panel('Scan inputs','Daily-bar price rules use completed sessions. Options screen uses one expiration and does not infer delta.')}<form id="scan-form" class="inset"><div class="form-grid triple">${field('symbols','Symbols (up to 24)',state.scanInput?.symbols??'SPY, QQQ','text','required maxlength="280"')}<label>Screen<select name="kind">${[['both','Price & options'],['price','PAM & technical'],['options','Options']].map(([v,n])=>`<option value="${v}" ${state.scanInput?.kind===v?'selected':''}>${n}</option>`).join('')}</select></label>${field('expiry','Options expiration (optional)',state.scanInput?.expiry,'date')}</div><details><summary>Use your own completed daily bars (one symbol)</summary><label>OHLC JSON<textarea name="bars" placeholder='[{"date":"YYYY-MM-DD","open":100,"high":105,"low":95,"close":102}]'>${esc(state.scanInput?.bars??'')}</textarea></label></details><button class="btn primary" ${state.scanning?'disabled':''}>${state.scanning?'Scanning…':'Run scan'}</button></form></section><section class="panel content-panel">${panel('Evidence','Review trend, location, earnings, IV rank and margin separately. No trade is placed by the scanner.')}<div class="inset collection-grid">${table||'<p>Run a scan to see candidates and missing data.</p>'}</div></section>`;
- }
- let scanJob=0;
- async function runScan(b){
-  if(state.scanning)return;
-  const list=symbols(b.symbols);if(!list.length||list.length>24||list.some(s=>!/^[A-Z][A-Z0-9.-]{0,9}$/.test(s)))throw Error('Enter up to 24 valid symbols.');
-  let bars;if(b.bars.trim()&&b.kind!=='options'){if(list.length!==1)throw Error('Uploaded bars are for one symbol at a time.');try{bars=JSON.parse(b.bars);}catch{throw Error('Daily bars must be valid JSON.');}}
-  state.scanInput=b;state.scanning=true;state.scanResults=[];render();
-  const job=++scanJob, results=new Array(list.length);let cursor=0;
-  try{await Promise.all(Array.from({length:Math.min(3,list.length)},async()=>{
-   for(let i=cursor++;i<list.length&&job===scanJob;i=cursor++){
-    try{results[i]=await api('work/scan','POST',{symbol:list[i],kind:b.kind,expiry:b.expiry,mode:state.mode,bars});}
-    catch(error){results[i]={symbol:list[i],error:error.message};}
-   }
-  }));if(job===scanJob)state.scanResults=results;}finally{if(job===scanJob){state.scanning=false;if(state.view==='scanner')render();}}
- }
  function guide(kind,name){
   const item=kind==='Strategy'?strategyGuide(name):null;
   const entry=Object.hasOwn(entries[kind]??{},name)?entries[kind][name]:null;
+  const profile=profiles.find(p=>p.name===name);
   const recorded=state.trades.filter(t=>kind==='Strategy'?t.strategy===name:t.entries.some(e=>e.kind===kind&&e.name===name));
   const closed=recorded.filter(t=>t.exit);
-  const content=`<p>${esc(item?.text??entry?.[0]??'No built-in definition for this name. Review recorded examples, notes and outcomes below.')}</p>${item?.legs.length?`<ul>${item.legs.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>`:''}${item?.url||entry?.[1]?`<p><a class="btn outline" href="${esc(item?.url??entry[1])}" target="_blank" rel="noopener noreferrer">Open source reference</a></p>`:''}<p>${recorded.length} recorded · ${closed.length} closed · ${money(closed.reduce((sum,t)=>sum+profit(t),0))} realized after fees</p><ul>${recorded.slice(0,6).map(t=>`<li>${esc(t.symbol)} · ${esc(t.effective.slice(0,10))} · ${t.exit?money(profit(t)):'Open'}${t.notes?` — ${esc(t.notes.slice(0,260))}`:''}</li>`).join('')}</ul>${btn('Done','dismiss')}`;
+  const content=`<p>${esc(item?.text??entry?.[0]??profile?.review??'No built-in definition for this name. Review recorded examples, notes and outcomes below.')}</p>${item?.legs.length?`<ul>${item.legs.map(l=>`<li>${esc(l)}</li>`).join('')}</ul>`:''}${item?.url||entry?.[1]||profile?.url?`<p><a class="btn outline" href="${esc(item?.url??entry?.[1]??profile?.url)}" target="_blank" rel="noopener noreferrer">Open source reference</a></p>`:''}<p>${recorded.length} recorded · ${closed.length} closed · ${money(closed.reduce((sum,t)=>sum+profit(t),0))} realized after fees</p><ul>${recorded.slice(0,6).map(t=>`<li>${esc(t.symbol)} · ${esc(t.effective.slice(0,10))} · ${t.exit?money(profit(t)):'Open'}${t.notes?` — ${esc(t.notes.slice(0,260))}`:''}</li>`).join('')}</ul>${btn('Done','dismiss')}`;
   dialog(esc(name),`${esc(kind)} refresher`,content,()=>{});
  }
  const guideButton=(kind,name)=>btn(esc(name),'guide','quiet',`data-kind="${esc(kind)}" data-name="${esc(name)}"`);
  function library(){
   const groups={Strategy:[...new Set(['Long Stock','Short Stock',...Object.keys(presets),...state.trades.map(t=>t.strategy)])]};
   for(const kind of ['PAM','Technical','Custom'])groups[kind]=[...new Set([...Object.keys(entries[kind]??{}),...state.trades.flatMap(t=>t.entries.filter(e=>e.kind===kind).map(e=>e.name))])];
-  return `${heading('STRATEGY REFERENCE','Setup library','Refresh a trade structure or entry method, review your examples, and open its source.')}
-   <section class="panel content-panel">${panel('Find a setup','Strategy structure is separate from the signal that got you into the trade.')}<div class="inset"><input id="guide-filter" type="search" aria-label="Filter setups" placeholder="Filter names…">${Object.entries(groups).map(([kind,names])=>`<section class="guide-group"><h3>${esc(kind)}</h3><div class="tool-row">${names.map(n=>guideButton(kind,n)).join('')||'<p>Named custom setups appear after you log them.</p>'}</div></section>`).join('')}</div></section>`;
+  return `${heading('STRATEGY REFERENCE','Strategies','Pick a strategy, open its course guide, and build a watchlist or scan for candidates.','<a class="btn outline" href="#scanner">Open scanner</a>')}
+   <section class="panel content-panel">${panel('Course playbooks','Screenable profiles surface candidates. Manual playbooks require chart, valuation, volatility or event context.')}<div class="inset"><div class="scan-grid"><label>Search strategies<input id="guide-filter" type="search" placeholder="Search names or families…"></label><label>Family<select id="guide-family" aria-label="Family"><option value="">All families</option><option>PAM</option><option>Stock</option><option>Options</option></select></label></div><p id="guide-empty" hidden>No strategies match these filters.</p><div class="guide-cards collection-grid">${[...profiles,...manualCourse].map(p=>`<article class="collection-card" data-guide-name="${esc(p.name)}" data-family="${p.family}"><div class="scan-tags"><span>${p.family}</span><span>${p.id?'Scanner profile':'Manual review'}</span></div><h3>${esc(p.name)}</h3>${p.rule?`<p><b>Scanner:</b> ${esc(p.rule)}</p>`:''}<p><b>Review:</b> ${esc(p.review)}</p><div class="tool-row"><a class="btn quiet" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">Course guide</a>${p.id?button('Configure scan','scan-profile',p.id):''}${button('Build watchlist','profile-watchlist',p.name)}</div></article>`).join('')}</div></div></section>
+   <section class="panel content-panel">${panel('Trade structures & journal setups','See recipe legs, entry definitions and recorded examples.')}<div class="inset">${Object.entries(groups).map(([kind,names])=>`<section class="guide-group"><h3>${esc(kind)}</h3><div class="tool-row">${names.map(n=>guideButton(kind,n)).join('')||'<p>Named custom setups appear after you log them.</p>'}</div></section>`).join('')}</div></section>`;
+ }
+ function filterGuides(){
+  const value=$('#guide-filter').value.trim().toLowerCase(), family=$('#guide-family').value;let shown=0;
+  for(const card of document.querySelectorAll('[data-guide-name]')){card.hidden=Boolean(family&&card.dataset.family!==family)||!`${card.dataset.guideName} ${card.dataset.family}`.toLowerCase().includes(value);if(!card.hidden)shown++;}
+  $('#guide-empty').hidden=shown>0;
+  for(const button of document.querySelectorAll('.guide-group [data-name]'))button.hidden=Boolean(value&&!button.dataset.name.toLowerCase().includes(value));
  }
  function history(){
   return `${heading('COUNTERFACTUAL RESEARCH','Quote history','Browse captured option chains and compare alternative marks without changing the ledger.')}
@@ -102,16 +99,17 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
  }
  async function adminAction(action,body){
   const result=await api(`work/admin/${action}`,'POST',body);
-  if(result.token){historyJob++;scanJob++;return switchWorkspace(result.token);}
+  if(result.token){historyJob++;return switchWorkspace(result.token);}
   state.admin=await api('work/admin');render();toast('Account controls updated.');
  }
  const actions={
   'new-portfolio':()=>collectionDialog('portfolio'),'new-watchlist':()=>collectionDialog('watchlist'),
   'edit-collection':e=>{const c=state.collections.find(c=>c.id===e.dataset.id);if(c)collectionDialog(c.kind,c);},
   'portfolio-journal':e=>{state.portfolioFilter=e.dataset.id;route('journal');},
-  'scan-watchlist':e=>{const c=state.collections.find(c=>c.id===e.dataset.id);state.scanInput={symbols:c.symbols.join(', ')};route('scanner');},
-  'scan-ticket':e=>{const [symbol,index]=e.dataset.id.split(':'),r=state.scanResults.find(r=>r.symbol===symbol);tradeDialog(false,{...r.price.hits[index],symbol,asOf:r.price.asOf,source:r.price.source,bars:r.price.bars});},
-  'scan-chain':e=>{const scan=state.scanResults.find(r=>r.symbol===e.dataset.id);openScanChain(scan.symbol,scan.options.expiry);},
+  ...research.actions,
+  'profile-watchlist':e=>{const name=e.dataset.id,p=profiles.find(p=>p.name===name);collectionDialog('watchlist',null,{name,profiles:p?[p.id]:[]});},
+  'duplicate-watchlist':e=>{const c=state.collections.find(c=>c.id===e.dataset.id);if(c)collectionDialog('watchlist',null,{...c,name:`${c.name.slice(0,57)} (copy)`});},
+  'delete-watchlist':e=>{const c=state.collections.find(c=>c.id===e.dataset.id);if(!c)return;const d=dialog('Delete watchlist',`${esc(c.name)} will be removed. Paper trades and other lists are unaffected.`,submit('Delete watchlist'),async()=>{await api(`work/collections/${c.id}`,'DELETE');await refreshWork();d.close();if(state.scanInput?.universe===c.id)state.scanInput=undefined;render();toast('Watchlist deleted.');});},
   guide:e=>guide(e.dataset.kind,e.dataset.name),
   'snapshot-review':e=>reviewSnapshot(e.dataset.id),'snapshot-more':()=>loadSnapshots(state.snapshotSymbol,true),
   'snapshot-capture':async()=>{
@@ -136,5 +134,5 @@ export function workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
    const username=e.dataset.id,d=dialog('Reset password',`Set a new sign-in password for ${esc(username)} and revoke their sessions.`,`${field('password','New password','','password','required minlength="12" maxlength="128" autocomplete="new-password"')}${submit('Reset password')}`,async b=>{await adminAction('reset',{username,...b});d.close();});
   }
  };
- return {collections,admin,scanner,library,history,actions,runScan,loadSnapshots,portfolioOptions,portfolioName,guideButton};
+ return {collections,admin,scanner:research.scanner,library,history,actions,runScan:research.runScan,scanChange:research.change,filterGuides,loadSnapshots,portfolioOptions,portfolioName,guideButton};
 }

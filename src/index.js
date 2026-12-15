@@ -1,4 +1,5 @@
 import {Hono} from 'hono';
+import {isSymbol as validSymbol} from '../public/setups.js';
 import {installResearch} from './research.js';
 import {installAuth,validBootstrap} from './auth.js';
 import {githubConnection,githubWorkspace,installGithubSync} from './github-sync.js';
@@ -11,7 +12,6 @@ const fail=(message,status=400)=>Object.assign(Error(message),{status});
 const ok=(truth,message)=>{if(!truth)throw fail(message);};
 const num=(v,min,max)=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max;
 const str=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.length<=max;
-const validSymbol=s=>typeof s==='string'&&/^[A-Z][A-Z0-9.-]{0,9}$/.test(s);
 const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
 const dayNY=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const uid=c=>c.get('account').id;

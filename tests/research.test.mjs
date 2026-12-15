@@ -31,3 +31,67 @@ test('quote replay uses exact contracts, signed bid/ask marks and recorded costs
  assert.equal(quoteComparison(trade,{...snapshot,symbol:'QQQ'}),null);
  for(const [name,recipe] of Object.entries(presets))assert.equal(strategyGuide(name).legs.length,recipe.length);
 });
+
+import {readFileSync} from 'node:fs';
+import {combineSymbols,parseSymbols,isSymbol,scanSetups,priceProfiles,selectScanResults,MAX_SYMBOLS} from '../public/setups.js';
+
+function fixture(n=300){
+ return Array.from({length:n},(_,i)=>({date:new Date(Date.UTC(2024,0,i+1)).toISOString().slice(0,10),open:100,close:101,high:103,low:98,volume:300000}));
+}
+test('broad range prefilters keep near misses without weakening focused sweeps',()=>{
+ const bars=fixture(30);
+ Object.assign(bars.at(-1),{low:90,close:95});
+ assert.equal(scanSetups(bars,{ids:['sweep']}).signals.length,0);
+ assert.match(scanSetups(bars,{ids:['sweep'],mode:'broad'}).signals[0].reason,/probed/);
+ bars.at(-1).close=100;
+ const strict=scanSetups(bars,{ids:['sweep']}).signals[0];
+ assert.equal(strict.direction,'Bullish');
+ assert.equal(strict.level,98);
+ bars.push({...fixture(31).at(-1)});
+ assert.equal(scanSetups(bars,{ids:['sweep']}).signals.length,0);
+ assert.equal(scanSetups(bars,{ids:['sweep'],lookback:3}).signals[0].date,strict.date);
+});
+test('focused profiles report missing volume and insufficient long-window history',()=>{
+ const bars=fixture(55).map(({volume,...bar})=>bar);
+ const {unavailable,indicators}=scanSetups(bars,{ids:['base','explosive','mvr','capitulation','bmr']});
+ assert.equal(unavailable.length,5);
+ assert.equal(indicators.adv20,null);
+ assert.equal(indicators.sma50,101);
+ assert.equal(indicators.sma200,null);
+ assert.equal(scanSetups(bars,{ids:['mvr'],mode:'broad'}).unavailable.length,0);
+});
+test('broad screening preserves focused profile/direction hits on deterministic OHLCV series',()=>{
+ let seed=42;const rand=()=>((seed=(Math.imul(1664525,seed)+1013904223)>>>0)/2**32);
+ const bars=fixture(450);let last=100;
+ for(const b of bars){b.open=last;b.close=Math.max(10,last+(rand()-.5)*12);b.high=Math.max(b.open,b.close)+rand()*6;b.low=Math.min(b.open,b.close)-rand()*5;b.volume=300000+rand()*800000;last=b.close;}
+ const observed=new Set();
+ for(let n=15;n<=bars.length;n++){
+  const seq=bars.slice(0,n), focused=scanSetups(seq).signals, broad=scanSetups(seq,{mode:'broad'}).signals;
+  for(const hit of focused){observed.add(hit.profile);assert.ok(broad.some(b=>b.profile===hit.profile&&b.direction===hit.direction),hit.profile);}
+ }
+ assert.ok(observed.size>=4);
+});
+test('constituents cover the benchmark and fit reusable watchlists',()=>{
+ const data=JSON.parse(readFileSync(new URL('../public/sp500.json',import.meta.url)));
+ const rows=data.constituents, symbols=rows.map(r=>r[0]);
+ assert.ok(rows.length>=500&&rows.length<=MAX_SYMBOLS);
+ assert.equal(new Set(symbols).size,rows.length);
+ assert.ok(symbols.every(isSymbol));assert.ok(symbols.includes('BRK.B'));
+ assert.equal(new Set(rows.map(r=>r[2])).size,11);
+ assert.equal(new Set(priceProfiles.map(p=>p.id)).size,priceProfiles.length);
+});
+test('union and intersection preserve display order and deduplicate pasted tickers',()=>{
+ const first=parseSymbols('spy, NVDA; spy\nBRK.B'), second=parseSymbols('nvda spy; AAPL');
+ assert.deepEqual(combineSymbols([first,second]),['SPY','NVDA','BRK.B','AAPL']);
+ assert.deepEqual(combineSymbols([first,second],'all'),['SPY','NVDA']);
+ assert.deepEqual(combineSymbols([],'all'),[]);
+});
+test('candidate, all, and issue views preserve coverage and separate simulation',()=>{
+ const rows=[{symbol:'A',price:{signals:[{profile:'sweep',direction:'Bullish'},{profile:'force',direction:'Bearish'}],indicators:{close:100,adv20:200000},unavailable:['base']}},{symbol:'B',price:{error:'No history'}},{symbol:'C',options:{near:12,source:'Simulated'}},{symbol:'D',options:{near:12,source:'Tradier'}}];
+ assert.deepEqual(selectScanResults(rows,{profiles:['sweep','force'],join:'all'}).map(r=>r.symbol),['A']);
+ assert.deepEqual(selectScanResults(rows,{profiles:['sweep','force'],join:'all',direction:'Bullish'}),[]);
+ assert.deepEqual(selectScanResults(rows,{show:'all',minVolume:9e9}),rows);
+ assert.deepEqual(selectScanResults(rows,{show:'issues'}).map(r=>r.symbol),['A','B']);
+ assert.deepEqual(selectScanResults(rows,{kind:'options'}).map(r=>r.symbol),['D']);
+ assert.deepEqual(selectScanResults(rows,{kind:'both'}).map(r=>r.symbol),['A','D']);
+});
