@@ -15,7 +15,7 @@ import time as clock
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-from ib_async import IB, Option, Stock, StartupFetchNONE
+from ib_async import IB, Option, RequestError, Stock, StartupFetchNONE
 
 NY = ZoneInfo('America/New_York')
 SYMBOL = re.compile(r'[A-Z][A-Z0-9.-]{0,9}')
@@ -41,14 +41,19 @@ class PacingError(ValueError):
     pass
 
 
+class DiscoveryDelay(ValueError):
+    pass
+
+
 class Cache:
     """Bounded metadata/results cache with single-flight async loads, including short negative caching."""
     def __init__(self, limit=256):
         self.limit = limit
         self.entries = OrderedDict()
         self.jobs = {}
+        self.started = {}
 
-    async def get(self, key, ttl, load):
+    async def get(self, key, ttl, load, *, wait=True, timeout=10, stage=None):
         hit = self.entries.get(key)
         if hit and clock.monotonic() < hit[0]:
             self.entries.move_to_end(key)
@@ -61,22 +66,33 @@ class Cache:
 
             async def run():
                 try:
-                    value = await asyncio.wait_for(load(), 10)
+                    value = await asyncio.wait_for(load(), timeout)
                 except asyncio.TimeoutError:
-                    value = ValueError('IB did not answer in time. Retry shortly.')
+                    value = DiscoveryDelay(f'IB has not finished {stage}.') if stage else ValueError('IB did not finish this request. Try again shortly.')
+                except RequestError as error:
+                    action = f'during {stage}' if stage else 'for this request'
+                    value = ValueError(f'IB returned code {error.code} {action}: {error.message}')
                 except ValueError as error:
                     value = error
                 except Exception:
                     value = ValueError('IB could not provide this data. Check Gateway and market data permissions.')
-                self.entries[key] = (clock.monotonic() + (5 if isinstance(value, ValueError) else ttl), value)
+                self.entries[key] = (clock.monotonic() + (2 if isinstance(value, DiscoveryDelay) else 5 if isinstance(value, ValueError) else ttl), value)
                 self.entries.move_to_end(key)
                 if len(self.entries) > self.limit:
                     self.entries.popitem(last=False)
                 return value
 
+            self.started[key] = clock.monotonic()
             task = self.jobs[key] = asyncio.create_task(run())
-            task.add_done_callback(lambda _: self.jobs.pop(key, None))
-        value = await asyncio.shield(self.jobs[key])
+            def completed(_):
+                self.jobs.pop(key, None)
+                self.started.pop(key, None)
+            task.add_done_callback(completed)
+        task = asyncio.shield(self.jobs[key])
+        try:
+            value = await task if wait else await asyncio.wait_for(task, .075)
+        except asyncio.TimeoutError:
+            return None
         if isinstance(value, ValueError):
             raise value
         return value
@@ -192,21 +208,22 @@ class Gateway:
             await self.wait_for_retry(1)
 
     async def warm(self):
-        await self.quotes(self.watch)
-        try:
-            await self.chain('SPY', None, None, False)
-        except ValueError:
-            pass
+        async def warm_chain():
+            try:
+                await self.chain('SPY', None, None, False)
+            except ValueError:
+                pass
+        await asyncio.gather(self.quotes(self.watch), warm_chain())
 
-    async def stock(self, symbol):
+    async def stock(self, symbol, wait=True):
         async def load():
             contract = Stock(symbol.replace('.', ' ').replace('-', ' '), 'SMART', 'USD')
             details = await self.ib.reqContractDetailsAsync(contract)
             if len(details) != 1:
                 raise ValueError(f'IB could not uniquely identify {symbol} as a US stock or ETF.')
             return details[0]
-        details = await self.cache.get(('stock', symbol), 86400, load)
-        if symbol in self.watch:
+        details = await self.cache.get(('stock', symbol), 86400, load, wait=wait, timeout=12, stage='identifying the stock')
+        if details and symbol in self.watch:
             self.stock_details[symbol] = details
         return details
 
@@ -273,7 +290,7 @@ class Gateway:
             return {}
         return {symbol: quote for symbol, quote in zip(symbols, await asyncio.gather(*(one(s) for s in symbols))) if quote}
 
-    async def expirations(self, stock):
+    async def expirations(self, stock, wait=True):
         async def load():
             params = await self.ib.reqSecDefOptParamsAsync(stock.symbol, '', stock.secType, stock.conId)
             classes = sorted((p for p in params if p.multiplier == '100'), key=lambda p: (
@@ -283,26 +300,57 @@ class Gateway:
                 for expiry in params.expirations:
                     if len(expiry) == 8 and expiry.isdigit():
                         day = date(int(expiry[:4]), int(expiry[4:6]), int(expiry[6:]))
-                        dates.setdefault(day.isoformat(), params.tradingClass)
+                        dates.setdefault(day.isoformat(), (params.tradingClass, tuple(k for k in getattr(params, 'strikes', ()) if number(k, .000001))))
             return dates
-        return await self.cache.get(('expirations', stock.conId), 900, load)
+        return await self.cache.get(('expirations', stock.conId), 900, load, wait=wait, timeout=12, stage='listing expirations')
 
-    async def contracts(self, stock, expiry, trading_class):
-        async def load():
-            # One lookup for the exact expiration/class, not one qualification per strike.
-            query = Option(stock.symbol, expiry.replace('-', ''), exchange='SMART', currency='USD',
-                           tradingClass=trading_class, multiplier='100')
-            details = await self.ib.reqContractDetailsAsync(query)
+    async def contracts(self, stock, expiry, trading_class, wait=True, seed=None):
+        key = ('contracts', stock.conId, expiry, trading_class)
+        def query(strike=0, right=''):
+            return Option(stock.symbol, expiry.replace('-', ''), strike, right, 'SMART',
+                          tradingClass=trading_class, multiplier='100', currency='USD')
+
+        async def lookup(contract):
             contracts = {}
-            for d in details:
-                c = d.contract
-                if c.conId and c.multiplier == '100' and c.right in ('C', 'P') and c.strike > 0:
+            for detail in await self.ib.reqContractDetailsAsync(contract):
+                c = detail.contract
+                if c.conId and c.multiplier == '100' and c.right in ('C', 'P') and number(c.strike, .000001):
                     c.exchange = 'SMART'
                     contracts.setdefault(c.strike, {})[c.right] = c
+            return contracts
+
+        async def load():
+            contracts = await lookup(query())
             if not contracts:
                 raise ValueError('IB returned no standard options for this expiration.')
             return contracts
-        return await self.cache.get(('contracts', stock.conId, expiry, trading_class), 1800, load)
+
+        try:
+            contracts = await self.cache.get(key, 1800, load, wait=wait, timeout=18, stage='listing option contracts')
+        except DiscoveryDelay:
+            if wait:
+                raise
+            contracts = None
+        if contracts is not None:
+            return contracts, None
+        started = self.cache.started.get(key)
+        age = clock.monotonic()-started if started is not None else 18
+        partial = {}
+        if seed and age >= .6:
+            # Two exact lookups at most per expiry per minute. IB's union of
+            # candidate strikes is only a hint; display only verified conIds.
+            async def prime():
+                async def side(right):
+                    try:
+                        found = await asyncio.wait_for(lookup(query(seed, right)), 4)
+                        return found.get(seed, {}).get(right)
+                    except (RequestError, asyncio.TimeoutError, ConnectionError):
+                        return None
+                pair = await asyncio.gather(*(side(right) for right in ('C', 'P')))
+                return {seed: {c.right: c for c in pair if c}} if any(pair) else {}
+            partial = await self.cache.get(('prime', *key[1:]), 60, prime, wait=False) or {}
+        stage = 'IB is still checking listed strikes' if age >= 6 else 'Loading listed IB strikes'
+        return partial, stage
 
     def option(self, c, t, expiry):
         greeks = (t.modelGreeks or t.lastGreeks or t.bidGreeks or t.askGreeks) if t else None
@@ -318,16 +366,38 @@ class Gateway:
                     observedAt=stamp, quoteTime=millis(t.lastTimestamp or t.delayedLastTimestamp) if t else None,
                     dataType=data_type, source=f'IBKR · {data_type}')
 
-    async def chain(self, symbol, expiry, start, focus, anchor=None, scan=False):
+    async def chain(self, symbol, expiry, start, focus, anchor=None, scan=False, progressive=False):
         if not self.connected:
             raise ValueError('IB is disconnected. Start IB Gateway or TWS with its socket API enabled.')
         generation = self.generation
-        details = await self.stock(symbol)
+        dates, quote = [], {}
+
+        def pending(stage):
+            return dict(symbol=symbol, dates=dates, expiry=expiry, spot=quote.get('spot'),
+                        change=quote.get('changePct'), rows=[], source='IBKR', stage=stage,
+                        partial=True, asOf=None)
+
+        try:
+            details = await self.stock(symbol, wait=not progressive)
+        except DiscoveryDelay:
+            if not progressive:
+                raise
+            details = None
+        if details is None:
+            return pending('Identifying the stock in IB')
         contract = details.contract
         if not self.connected or generation != self.generation:
             raise ValueError('IB disconnected while loading the underlying.')
-        self.subscribe(contract, '165', core=symbol if symbol in self.watch else False, background=not focus)
-        expiry_classes = await self.expirations(contract)
+        underlying = self.subscribe(contract, '165', core=symbol if symbol in self.watch else False, background=not focus)
+        quote = self.quote(symbol, details, underlying)
+        try:
+            expiry_classes = await self.expirations(contract, wait=not progressive)
+        except DiscoveryDelay:
+            if not progressive:
+                raise
+            expiry_classes = None
+        if expiry_classes is None:
+            return pending('Loading IB expirations')
         now = datetime.now(NY)
         dates = sorted(d for d in expiry_classes if datetime.combine(date.fromisoformat(d), time(16), NY) > now)
         if not dates:
@@ -335,7 +405,13 @@ class Gateway:
         expiry = expiry or next((d for d in dates if (date.fromisoformat(d) - now.date()).days >= 25), dates[0])
         if expiry not in dates:
             raise ValueError('Expiration unavailable from IB.')
-        contracts = await self.contracts(contract, expiry, expiry_classes[expiry])
+        trading_class, strikes_hint = expiry_classes[expiry]
+        quote = self.quote(symbol, details, underlying)
+        center = anchor or quote['spot']
+        seed = min(strikes_hint, key=lambda k: abs(k-center)) if progressive and focus and start is None and center and strikes_hint else None
+        contracts, stage = await self.contracts(contract, expiry, trading_class, wait=not progressive, seed=seed)
+        if not contracts:
+            return pending(stage)
         if generation != self.generation or not self.connected:
             raise ValueError('IB disconnected while loading contracts. Retrying is safe.')
         underlying = self.subscribe(contract, '165', core=symbol if symbol in self.watch else False, background=not focus)
@@ -365,7 +441,8 @@ class Gateway:
                     asOf=iso(datetime.fromtimestamp(observed / 1000, timezone.utc)) if observed else None,
                     stale=bool(observed and data_type in ('Live', 'Delayed') and clock.time()*1000-observed > 30*60000),
                     permission=quote['permission'] or next((self.errors[c.conId] for c in picked if c.conId in self.errors), None),
-                    start=start, totalStrikes=len(strikes), windowSize=width)
+                    start=start, totalStrikes=len(strikes) if not stage else None, windowSize=width,
+                    partial=stage is not None, stage=stage)
 
     async def history(self, symbol, start, end):
         async def load():
@@ -506,7 +583,7 @@ async def serve():
             elif route == 'chain':
                 data = await gateway.chain(symbol, expiry_day(q['expiry']) if 'expiry' in q else None,
                                            int(q['start']) if 'start' in q else None, q.get('focus') == '1',
-                                           float(q['anchor']) if 'anchor' in q else None, q.get('scan') == '1')
+                                           float(q['anchor']) if 'anchor' in q else None, q.get('scan') == '1', q.get('progressive') == '1')
             elif route == 'history':
                 data = await gateway.history(symbol, expiry_day(q['start']), expiry_day(q['end']))
             elif route == 'fundamentals':

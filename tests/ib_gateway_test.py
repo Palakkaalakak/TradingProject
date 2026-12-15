@@ -137,6 +137,64 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
             server.close()
             await server.wait_closed()
 
+    async def test_slow_catalog_returns_verified_liquid_pair_before_completion(self):
+        class SlowIB(MockIB):
+            def __init__(self):
+                super().__init__()
+                self.release = asyncio.Event()
+                self.bulk = 0
+                self.exact = []
+
+            async def reqSecDefOptParamsAsync(self, *args):
+                result = await super().reqSecDefOptParamsAsync(*args)
+                result[0].strikes = list(range(70, 131))
+                return result
+
+            async def reqContractDetailsAsync(self, contract):
+                results = await super().reqContractDetailsAsync(contract)
+                if contract.secType != 'OPT':
+                    return results
+                if contract.strike:
+                    self.exact.append((contract.strike, contract.right))
+                    return [item for item in results if (item.contract.strike, item.contract.right) ==
+                            (contract.strike, contract.right)]
+                self.bulk += 1
+                await self.release.wait()
+                return results
+
+            def reqMktData(self, contract, *args):
+                ticker = super().reqMktData(contract, *args)
+                if contract.secType == 'OPT':
+                    ticker.bid, ticker.ask = 1, 1.2
+                    ticker.time = datetime.now(timezone.utc)
+                return ticker
+
+        ib = SlowIB()
+        gateway = Gateway(ib, ['SPY'])
+        gateway.connected = True
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        try:
+            initial = await asyncio.wait_for(gateway.chain('SPY', None, None, True, progressive=True), 1)
+            self.assertEqual(initial['spot'], 101)
+            self.assertTrue(initial['partial'])
+            self.assertFalse(initial['rows'])
+            await asyncio.sleep(.61)
+            partial = await asyncio.wait_for(gateway.chain('SPY', initial['expiry'], None, True, progressive=True), 1)
+            self.assertTrue(partial['partial'])
+            self.assertIsNone(partial['totalStrikes'])
+            self.assertEqual([(r['strike'], r['right'], r['bid']) for r in partial['rows']], [(101, 'C', 1), (101, 'P', 1)])
+            print(f'  Delayed-catalog fixture: first priced pair in {loop.time()-start:.3f}s while full catalog is blocked')
+            await gateway.chain('SPY', initial['expiry'], None, True, progressive=True)
+            self.assertEqual(ib.bulk, 1)
+            self.assertEqual(ib.exact, [(101, 'C'), (101, 'P')])
+        finally:
+            ib.release.set()
+        complete = await gateway.chain('SPY', initial['expiry'], None, True)
+        self.assertFalse(complete['partial'])
+        self.assertEqual(complete['totalStrikes'], 61)
+        self.assertEqual(len(gateway.lines), 43)
+
     async def test_retry_wakes_socket_probe_without_restarting_bridge(self):
         class LateGateway(MockIB):
             ready = False

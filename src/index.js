@@ -64,9 +64,9 @@ app.get('/api/chain',async c=>{
  const symbol=c.req.query('symbol')||'SPY', expiry=c.req.query('expiry');ok(validSymbol(symbol)&&(!expiry||validDate(expiry)),'Invalid symbol or expiration.');
  const start=c.req.query('start'), anchor=c.req.query('anchor'), focus=c.req.query('background')!=='1';
  ok((start==null||/^\d{1,5}$/.test(start))&&(anchor==null||num(+anchor,.01,1e6)),'Invalid strike window.');
- let chain;try{chain=await market.chain(c.env,symbol,expiry,{demo:c.req.query('mode')==='demo',focus,start,anchor});}catch(e){throw fail(e.message,503);}
+ let chain;try{chain=await market.chain(c.env,symbol,expiry,{demo:c.req.query('mode')==='demo',focus,start,anchor,progressive:true});}catch(e){throw fail(e.message,503);}
  const settings=JSON.parse(c.get('account').settings);
- if(focus&&!chain.stale&&chain.asOf&&chain.priced>=4&&chain.spot>0&&chain.source!=='Simulated'&&settings.autoCapture!==false){
+ if(focus&&!chain.partial&&!chain.stale&&chain.asOf&&chain.priced>=4&&chain.spot>0&&chain.source!=='Simulated'&&settings.autoCapture!==false){
   // Automatic archival must not add database latency to option-chain requests.
   let execution;try{execution=c.executionCtx;}catch{/* In-process callers do not have an execution context. */}
   const captureKey=[uid(c),symbol,chain.expiry,chain.source,Math.floor(Date.parse(chain.asOf)/300000)].join('/');

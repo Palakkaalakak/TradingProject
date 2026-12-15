@@ -60,7 +60,7 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
   return quote;
  }
  const demoCache=new Map();
- async function chain(env,symbol,expiry,{demo=false,focus=false,start,anchor,scan=false}={}){
+ async function chain(env,symbol,expiry,{demo=false,focus=false,start,anchor,scan=false,progressive=false}={}){
   if(demo){
    const key=`${symbol}/${expiry||''}`, prior=demoCache.get(key);
    if(prior&&now()-prior.time<60000)return {...prior.data,cache:'hit'};
@@ -68,7 +68,7 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
    if(demoCache.size>=64)demoCache.delete(demoCache.keys().next().value);
    demoCache.set(key,{time:now(),data});return {...data,cache:'miss',priced:data.rows.length};
   }
-  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),focus:Number(focus),scan:Number(scan)});
+  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),focus:Number(focus),scan:Number(scan),progressive:Number(progressive)});
   return {...data,priced:data.rows.filter(o=>mid(o)!==null).length};
  }
  return {chain,status,

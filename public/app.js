@@ -13,7 +13,7 @@ let workspaceReady=false, sessionToken=null;
 // The localhost launcher hands setup authorization to this document, never to browser storage.
 let localSetupKey=location.hostname==='127.0.0.1'?/^#local-setup=([a-f0-9]{64})$/.exec(location.hash)?.[1]:undefined;
 if(localSetupKey)history.replaceState(history.state,'',location.pathname+location.search);
-let chainJob=0, buildJob=0, toastTimer, activeChainKey=null;
+let chainJob=0, buildJob=0, toastTimer, activeChainKey=null, nextChainPoll=0;
 function chainData(symbol,expiry,{start,anchor,background=false}={}){
  const params=new URLSearchParams({symbol,mode:state.mode,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),...(background?{background:'1'}:{})});
  return api(`chain?${params}`);
@@ -174,14 +174,14 @@ function setFocus(mode=''){
 function setupWorkbench(){const c=$('#chain-card');if(!c)return;c.innerHTML=chainView();}
 function renderWorkbench(){setupWorkbench();const p=$('#payoff-card');if(p)p.innerHTML=payoffView();}
 function chainView(){const c=state.chain, share=state.mode==='auto'&&!state.ib.connected&&state.share?.symbol===state.symbol?state.share:null;
- const tools=`<div class="chain-tools"><form id="chain-search" class="ticker-form">${icon('search',16)}<input aria-label="Underlying symbol" name="symbol" value="${esc(state.symbol)}" maxlength="10" required><button type="submit" aria-label="Load symbol">${icon('arrow',15)}</button></form><label class="sr" for="expiry">Expiration</label><select id="expiry" ${!c?'disabled':''}>${c?c.dates.map(x=>`<option value="${x}" ${x===c.expiry?'selected':''}>${date(x)} · ${Math.ceil(dte(x))} DTE</option>`).join(''):'<option>Expiration</option>'}</select><label class="sr" for="strike-range">Strike range</label><select id="strike-range"><option value="4" ${state.chainRange===4?'selected':''}>Near spot</option><option value="10" ${state.chainRange===10?'selected':''}>Wider</option><option value="9999" ${state.chainRange===9999?'selected':''}>Browse strikes</option></select></div>`;
+ const tools=`<div class="chain-tools"><form id="chain-search" class="ticker-form">${icon('search',16)}<input aria-label="Underlying symbol" name="symbol" value="${esc(state.symbol)}" maxlength="10" required><button type="submit" aria-label="Load symbol">${icon('arrow',15)}</button></form><label class="sr" for="expiry">Expiration</label><select id="expiry" ${!c?.dates.length?'disabled':''}>${c?.dates.length?c.dates.map(x=>`<option value="${x}" ${x===c.expiry?'selected':''}>${date(x)} · ${Math.ceil(dte(x))} DTE</option>`).join(''):'<option>Expiration</option>'}</select><label class="sr" for="strike-range">Strike range</label><select id="strike-range"><option value="4" ${state.chainRange===4?'selected':''}>Near spot</option><option value="10" ${state.chainRange===10?'selected':''}>Wider</option><option value="9999" ${state.chainRange===9999?'selected':''}>Browse strikes</option></select></div>`;
  let rows='';if(c){const by=new Map();for(const o of c.rows){if(!by.has(o.strike))by.set(o.strike,{});by.get(o.strike)[o.right]=o;}const ks=[...by.keys()].sort((a,b)=>a-b), near=[...ks].sort((a,b)=>Math.abs(a-c.spot)-Math.abs(b-c.spot))[0], j=ks.indexOf(near);const visible=state.chainPage!=null||!c.spot?ks:ks.slice(Math.max(0,j-state.chainRange),j+state.chainRange+1);
  const cell=(o,k)=>o?`<button type="button" class="quote ${state.legs.some(l=>l.id===o.id)?'chosen':''}" data-action="leg" data-id="${esc(o.id)}" ${c.stale||mid(o)===null?'disabled':''} aria-label="Add ${o.right==='C'?'call':'put'} ${k} leg" title="Add leg · IV ${o.iv==null?'—':(o.iv*100).toFixed(1)+'%'} · Δ ${o.delta?.toFixed(3)??'—'} · Γ ${o.gamma?.toFixed(3)??'—'} · Θ ${o.theta?.toFixed(3)??'—'} · Vega ${o.vega?.toFixed(3)??'—'} · OI ${o.oi??'—'} · Volume ${o.volume??'—'}">${o.ask==null?'—':o.ask.toFixed(2)}</button>`:'—';
  rows=`<div class="chain-table scroll"><table><thead><tr class="rights"><th colspan="2">CALLS</th><th class="strike-col"></th><th colspan="2">PUTS</th></tr><tr><th>Bid</th><th>Ask</th><th class="strike-col">Strike</th><th>Bid</th><th>Ask</th></tr></thead><tbody>${visible.map(k=>{const {C,P}=by.get(k);return `<tr ${k===near&&c.spot?'class="atm"':''}><td>${C?.bid?.toFixed(2)??'—'}</td><td>${cell(C,k)}</td><th class="strike-col" scope="row">${k.toFixed(2)}</th><td>${P?.bid?.toFixed(2)??'—'}</td><td>${cell(P,k)}</td></tr>`;}).join('')}</tbody></table></div>`;}
  const controls=c?.totalStrikes&&state.chainRange===9999?`<div class="panel-foot">${btn('Lower strikes','strike-page','quiet',`data-start="${Math.max(0,c.start-c.windowSize)}" ${c.start===0?'disabled':''}`)}<span>Strikes ${c.start+1}–${Math.min(c.start+c.windowSize,c.totalStrikes)} of ${c.totalStrikes}</span>${btn('Higher strikes','strike-page','quiet',`data-start="${c.start+c.windowSize}" ${c.start+c.windowSize>=c.totalStrikes?'disabled':''}`)}</div>`:'';
  const feed=c?.stale?'Stale':c?.source==='Simulated'?'Simulated':c?.dataType||'IBKR';
- const note=c?.permission&&!c.priced?'IB has not supplied prices. Check market data subscriptions or competing IB sessions.':c&&!c.priced?'Waiting for IB option ticks. Unquoted prices stay blank.':c?.asOf&&c.source!=='Simulated'?`Last IB update ${new Date(c.asOf).toLocaleTimeString()}`:'Choose an ask to add a leg';
- return `<section class="panel chain">${panel('Option chain','Browse calls and puts by expiration.',`<div class="tool-row chain-actions">${btn('Fundamentals','fundamentals','quiet')}${btn('Capture snapshot','snapshot-capture','quiet',c?.priced&&c.spot&&!state.loading&&!c.stale?'':'disabled')}<span class="soft-pill">${esc(feed.toUpperCase())}</span></div>`)}${tools}<div id="chain-live">${share?`<div class="underlying"><span class="ticker-icon">${esc(share.symbol[0])}</span><div><b>${esc(share.symbol)}</b><small>Yahoo Finance · ${esc(share.quality)} · ${esc(new Date(share.asOf).toLocaleString())} · shares only</small></div><strong>${money(share.price)}</strong><span class="${tone(share.change)}">${change(share.change)}</span></div>`:c?`<div class="underlying"><span class="ticker-icon">${esc(c.symbol[0])}</span><div><b>${esc(c.symbol)}</b><small>${esc(state.watch[c.symbol]?.[0]||'Underlying')}</small></div><strong>${money(c.spot)}</strong><span class="${tone(c.change)}">${change(c.change)}</span></div>`:''}${state.loading?'<div class="loading" role="status">Loading listed contracts…</div>':''}${state.chainError?`<div class="error-box" role="alert">${esc(state.chainError)} ${btn(state.retrying?'Retrying…':'Retry','retry','',state.retrying?'disabled':'')}</div>`:''}${rows}${controls}${c?`<div class="panel-foot"><span>${c.priced??0} of ${c.rows.length} priced · ${esc(c.source)}</span><span>${esc(note)}</span></div>`:''}</div></section>`;
+ const note=c?.stage?`${c.stage}…`:c?.permission&&!c.priced?'IB has not supplied prices. Check market data subscriptions or competing IB sessions.':c&&!c.priced?'Waiting for IB option ticks. Unquoted prices stay blank.':c?.asOf&&c.source!=='Simulated'?`Last IB update ${new Date(c.asOf).toLocaleTimeString()}`:'Choose an ask to add a leg';
+ return `<section class="panel chain">${panel('Option chain','Browse calls and puts by expiration.',`<div class="tool-row chain-actions">${btn('Fundamentals','fundamentals','quiet')}${btn('Capture snapshot','snapshot-capture','quiet',c?.priced&&c.spot&&!state.loading&&!c.stale&&!c.partial?'':'disabled')}<span class="soft-pill">${esc(feed.toUpperCase())}</span></div>`)}${tools}<div id="chain-live">${share?`<div class="underlying"><span class="ticker-icon">${esc(share.symbol[0])}</span><div><b>${esc(share.symbol)}</b><small>Yahoo Finance · ${esc(share.quality)} · ${esc(new Date(share.asOf).toLocaleString())} · shares only</small></div><strong>${money(share.price)}</strong><span class="${tone(share.change)}">${change(share.change)}</span></div>`:c?`<div class="underlying"><span class="ticker-icon">${esc(c.symbol[0])}</span><div><b>${esc(c.symbol)}</b><small>${esc(state.watch[c.symbol]?.[0]||'Underlying')}</small></div><strong>${money(c.spot)}</strong><span class="${tone(c.change)}">${change(c.change)}</span></div>`:''}${state.loading?'<div class="loading" role="status">Loading listed contracts…</div>':''}${state.chainError?`<div class="error-box" role="alert">${esc(state.chainError)} ${btn(state.retrying?'Retrying…':'Retry','retry','',state.retrying?'disabled':'')}</div>`:''}${rows}${controls}${c?`<div class="panel-foot"><span>${c.priced??0} of ${c.rows.length} priced · ${esc(c.source)}</span><span>${esc(note)}</span></div>`:''}</div></section>`;
 }
 function chart(){const c=state.chain, ls=state.legs;if(!c?.spot||!ls.length||ls.some(l=>l.premium==null))return '<div class="chart-empty">Add priced legs to see payoff.</div>';
  const spot=c.spot,{iv,days,range,show}=state.scenario, domains=ls.filter(l=>l.strike).map(l=>l.strike), pad=spot*range/100;
@@ -205,7 +205,7 @@ function patchChain(prior){
  capture.disabled=$('[data-action="snapshot-capture"]',nextActions).disabled;
  $('.soft-pill',actions).textContent=$('.soft-pill',nextActions).textContent;
  if(prior?.dates.join()!==state.chain?.dates.join()||prior?.expiry!==state.chain?.expiry){
-  const expiry=$('#expiry');expiry.replaceChildren(...$('#expiry',next.content).children);expiry.disabled=!state.chain;
+  const expiry=$('#expiry');expiry.replaceChildren(...$('#expiry',next.content).children);expiry.disabled=!state.chain?.dates.length;
  }
  const active=target.contains(document.activeElement)?document.activeElement.dataset:null;
  const scroller=$('.chain-table',target),top=scroller?.scrollTop??0,left=scroller?.scrollLeft??0;
@@ -237,7 +237,7 @@ async function loadChain(raw,expiry,start=null){
 }
 let attemptingBuild=false;
 async function maybeBuild(){
- if(attemptingBuild||state.legs.length||state.strategy==='Custom Legs'||!state.chain?.spot||!state.chain?.priced||state.chain.stale)return;
+ if(attemptingBuild||state.chain?.partial||state.legs.length||state.strategy==='Custom Legs'||!state.chain?.spot||!state.chain?.priced||state.chain.stale)return;
  if(state.chain.autoBuilt)return;
  const job=chainJob;state.chain.autoBuilt=true;attemptingBuild=true;
  try{await buildSpread();}catch{if(job===chainJob&&state.chain)state.chain.autoBuilt=false;}finally{attemptingBuild=false;}
@@ -274,6 +274,7 @@ async function refreshIB(){
 }
 async function refreshQuotes(){
  if(!workspaceReady||document.hidden||!chainVisible()||state.loading||state.mode!=='auto'||!state.ib.connected||quoteRequest)return;
+ if(Date.now()<nextChainPoll)return;
  const job=chainJob, prior=state.chain, symbol=state.symbol, expiry=state.selectedExpiry;
  const request=quoteRequest={};
  try{
@@ -281,10 +282,10 @@ async function refreshQuotes(){
   if(!state.ib.connected)return;
   state.chain={...c,autoBuilt:prior?.autoBuilt&&prior.expiry===c.expiry};state.selectedExpiry=c.expiry;state.chainError='';patchChain(prior);maybeBuild();
  }catch(e){if(chainJob===job&&workspaceReady){state.chainError=e.message;if(prior)state.chain={...prior,stale:true};if(e.message==='Expiration unavailable from IB.'){state.selectedExpiry=null;state.chainPage=null;}patchChain(prior);}}
- finally{if(quoteRequest===request)quoteRequest=null;}
+ finally{if(quoteRequest===request){quoteRequest=null;nextChainPoll=Date.now()+(state.chain?.partial?230:700);}}
 }
 async function buildSpread(overrides={}){
- const c=state.chain;if(!c?.spot||c.stale)throw Error('Wait for current underlying and option prices.');
+ const c=state.chain;if(!c?.spot||c.stale||c.partial)throw Error('Wait for IB to list the chain and send prices.');
  const name=state.strategy;if(name==='Custom Legs')throw Error('Choose a preset or add custom legs from the chain.');
  const job=++buildJob, target=overrides.target??state.settings.target??c.spot, width=overrides.width??state.settings.width;
  const date2=presets[name].some(x=>x.endsWith(':1:1'))?(overrides.back||c.dates[c.dates.indexOf(c.expiry)+1]):null;
@@ -292,13 +293,14 @@ async function buildSpread(overrides={}){
  const remote=c.source!=='Simulated', offPage=target<(c.rows[0]?.strike??Infinity)||target>(c.rows.at(-1)?.strike??0);
  const get=expiry=>chainData(c.symbol,expiry,{anchor:target,background:true});
  let chains=await Promise.all([remote&&offPage?get(c.expiry):c,...(date2?[get(date2)]:[])]);
- for(let i=0;i<6&&remote&&(offPage||date2);i++){
+ for(let i=0;i<18&&remote&&(offPage||date2);i++){
   if(job!==buildJob)return false;
-  if(chains.every(x=>x.priced>=4))break;
+  if(chains.every(x=>!x.partial&&x.priced>=4))break;
   await new Promise(r=>setTimeout(r,350));
-  chains=await Promise.all(chains.map(x=>x.priced>=4?x:get(x.expiry)));
+  chains=await Promise.all(chains.map((x,i)=>!x.partial&&x.priced>=4?x:get(i===0?c.expiry:date2)));
  }
  if(job!==buildJob)return false;
+ if(chains.some(x=>x.partial))throw Error('IB is still listing the strikes for this spread.');
  state.legs=createSpread(name,chains,c.spot,target,width).map(l=>({...l,stale:chains.some(x=>x.expiry===l.expiry&&x.stale)}));
  patchChain(state.chain);const payoff=$('#payoff-card');if(payoff)payoff.innerHTML=payoffView();return true;
 }
@@ -388,7 +390,7 @@ async function reconcilePlans(){
 }
 setInterval(reconcilePlans,180000);
 setInterval(refreshIB,2000);
-setInterval(refreshQuotes,850);
+setInterval(refreshQuotes,250);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden){refreshIB();refreshQuotes();reconcilePlans();}});
 window.addEventListener('hashchange',()=>{render();if(workspaceReady&&chainVisible()&&!state.chain&&state.mode==='demo')loadChain(state.symbol);else refreshQuotes();window.scrollTo(0,0);});
 window.addEventListener('pagehide',()=>{

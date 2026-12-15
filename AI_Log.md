@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-15 — Make slow IB option discovery progressive
+
+- **Author:** AI coding assistant.
+- **Changes:** The workbench can show the underlying and expirations without waiting for the full option catalog. Slow catalog requests remain in flight and are shared across refreshes. A bounded pair of exact near-money lookups can produce IB-verified quotes before the full catalog finishes. Incomplete results are labeled and cannot be auto-built or archived as complete. Warm quote subscriptions still observe the same line limit; no fallback prices or contracts are invented.
+- **Verification:** Node/Python suites, build and diff check. A delayed-catalog fixture returned the first priced pair in about 0.77s while the full catalog was blocked; Chromium verified incremental rendering, capture gating and preserved search text. The timing is specific to the fixture, not a live IB benchmark.
+- **Open:** No native Windows or logged-in IB session was available. Time to actual quotes depends on IB providing a stock price, recognized contracts and entitled market data.
+
 ## 2026-12-15 — Fix IB handshake and make updating launch-free
 
 - **Author:** AI coding assistant.
