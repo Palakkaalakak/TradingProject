@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-15 — Fix IB handshake and make updating launch-free
+
+- **Author:** AI coding assistant.
+- **Changes:** Reproduced the IB socket handshake failing after connect because `ib_async` expects a typed startup flag, not integer zero. Switched to `StartupFetchNONE` and matched VMI's independent read-only connection loop and automatic port order. Removed both extra localhost HTTP hops; the localhost app uses a private Worker binding and Python process pipes. The same D1 binding, persistence directory and market APIs remain in place. `Update Trading.bat` now only fast-forwards the repository.
+- **Verification:** Node and Python suites, production build and `git diff --check`. A real `ib_async` protocol regression checks the handshake. The actual localhost launcher reached `Connected` with a TCP Gateway fixture started both before and after Trading, and recovered after the fixture disconnected without restarting Trading. Checked the local page and scripts returned 200 and anonymous market data still returned 401.
+- **Open:** No native Windows batch execution or user-owned live IB session was available. Tests use a protocol fixture, not live market entitlements.
+
 ## 2026-12-15 — Recover the IB bridge and display share quotes during outages
 
 - **Author:** AI coding assistant.

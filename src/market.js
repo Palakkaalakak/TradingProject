@@ -4,8 +4,7 @@ export const watch = {SPY:['SPDR S&P 500 ETF',592.74,.84],QQQ:['Invesco QQQ Trus
 const benchmarks=['SPY','QQQ','IWM'];
 const quoteFields=['last','previousClose','changePct','open','high','low','bid','ask','volume','averageVolume','week52High','week52Low'];
 const noLauncher='IB needs the local Trading launcher. Open http://127.0.0.1:3000 using Start Trading.bat on the PC running IB Gateway/TWS.';
-const unreachable='Trading could not reach its local IB supervisor. Close and reopen Start Trading.bat on this PC.';
-export const hasIB=env=>Boolean(/^\d{1,5}$/.test(env?.IB_BRIDGE_PORT??'')&&env?.IB_BRIDGE_SECRET);
+const unreachable='The local IB connection did not answer. Click Retry or check the Trading window.';
 function observedQuote(q,symbol,entryTime){
  // Prefer the exchange trade timestamp; without it a server receipt is not evidence of a trade time.
  const timestamp=q?.tradeTime, observedAt=timestamp>0?new Date(timestamp).toISOString():null;
@@ -26,16 +25,16 @@ export function simulated(symbol,expiry,now=Date.now()){
 }
 
 export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now(),pause=ms=>new Promise(r=>setTimeout(r,ms))}={}){
- async function get(env,path,params={},timeout=3000,method='GET'){
-  if(!hasIB(env))throw Error(noLauncher);
+ async function get(env,path,params={},method='GET'){
+  if(!env?.IB?.fetch)throw Error(noLauncher);
   let response;
-  try{response=await fetcher(`http://127.0.0.1:${env.IB_BRIDGE_PORT}/${path}?${new URLSearchParams(params)}`,{
-   method,headers:{Authorization:`Bearer ${env.IB_BRIDGE_SECRET}`},signal:AbortSignal.timeout(timeout),redirect:'error'
-  });}catch{throw Error(unreachable);}
+  try{response=await env.IB.fetch(`http://ib.internal/${path}?${new URLSearchParams(params)}`,{method});}
+  catch{throw Error(unreachable);}
   const data=await response.json().catch(()=>{throw Error(unreachable);});
   if(!response.ok)throw Object.assign(Error(data.error||unreachable),{providerStatus:response.status});
   return data;
  }
+ const status=env=>get(env,'status').catch(error=>({connected:false,status:'Unavailable',detail:error.message}));
  const shareCache=new Map();
  async function yahooShare(symbol){
   const hit=shareCache.get(symbol), checked=now();
@@ -69,11 +68,11 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
    if(demoCache.size>=64)demoCache.delete(demoCache.keys().next().value);
    demoCache.set(key,{time:now(),data});return {...data,cache:'miss',priced:data.rows.length};
   }
-  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),focus:Number(focus),scan:Number(scan)},34000);
+  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),focus:Number(focus),scan:Number(scan)});
   return {...data,priced:data.rows.filter(o=>mid(o)!==null).length};
  }
- return {chain,
-  retry:env=>get(env,'retry',{},3500,'POST'),
+ return {chain,status,
+  retry:env=>get(env,'retry',{},'POST'),
   async scanChain(env,symbol,expiry,demo){
    let result=await chain(env,symbol,expiry,{demo,scan:true});
    for(let i=0;!demo&&i<6&&result.rows.filter(row=>row.delta!=null&&row.bid>0&&row.ask>=row.bid).length<4;i++){
@@ -83,10 +82,10 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
    return result;
   },
   async market(env,demo=false,symbol='SPY'){
-   const [status,quotes]=await Promise.all([get(env,'status',{},2200).catch(error=>({connected:false,status:'Unavailable',detail:error.message})),
-    demo?{}:get(env,'quotes',{symbols:Object.keys(watch).join(','),cached:1},2200).catch(()=>({}))]);
-   const fallbacks=!demo&&!status.connected?Object.fromEntries((await Promise.all([...new Set([...Object.keys(watch).slice(0,6),symbol])].map(yahooShare))).filter(Boolean).map(q=>[q.symbol,q])):{};
-   return {ib:status,share:fallbacks[symbol]??null,watch:Object.fromEntries(Object.entries(watch).map(([s,[name,demoPrice,demoChange]])=>{
+   const [ib,quotes]=await Promise.all([status(env),
+    demo?{}:get(env,'quotes',{symbols:Object.keys(watch).join(','),cached:1}).catch(()=>({}))]);
+   const fallbacks=!demo&&!ib.connected?Object.fromEntries((await Promise.all([...new Set([...Object.keys(watch).slice(0,6),symbol])].map(yahooShare))).filter(Boolean).map(q=>[q.symbol,q])):{};
+   return {ib,share:fallbacks[symbol]??null,watch:Object.fromEntries(Object.entries(watch).map(([s,[name,demoPrice,demoChange]])=>{
     const q=quotes[s], fallback=fallbacks[s];
     return [s,demo?[name,demoPrice,demoChange,'Simulated']:fallback?[fallback.name,fallback.price,fallback.change,`Yahoo Finance · ${fallback.quality}`,fallback.asOf]:
      [q?.name||name,q?.spot??null,q?.changePct??null,q?.dataType]];
@@ -97,12 +96,12 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
     const reference=s=>Object.hasOwn(watch,s)?{symbol:s,status:'simulated',last:watch[s][1],changePct:watch[s][2]}:{symbol:s,status:'missing'};
     return {source:'Simulated reference',security:reference(symbol),benchmarks:benchmarks.map(reference),company:Object.hasOwn(watch,symbol)?{name:watch[symbol][0],source:'Demo reference'}:null};
    }
-   const quotes=await get(env,'quotes',{symbols:[...new Set([symbol,...benchmarks])].join(',')},2000);
+   const quotes=await get(env,'quotes',{symbols:[...new Set([symbol,...benchmarks])].join(',')});
    const q=quotes[symbol], at=Date.parse(effective);
    return {source:'IBKR',security:observedQuote(q,symbol,at),benchmarks:benchmarks.map(s=>observedQuote(quotes[s],s,at)),
     company:q?{name:q.name||null,type:'stock',exchange:q.exchange||null,source:'IBKR'}:null};
   },
-  history:(env,symbol,start,end)=>get(env,'history',{symbol,start,end},24000),
-  fundamentals:(env,symbol)=>get(env,'fundamentals',{symbol},14000)
+  history:(env,symbol,start,end)=>get(env,'history',{symbol,start,end}),
+  fundamentals:(env,symbol)=>get(env,'fundamentals',{symbol})
  };
 }

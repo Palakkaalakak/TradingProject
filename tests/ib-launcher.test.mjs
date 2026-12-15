@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {copyFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {join} from 'node:path';
-import {createServer} from 'node:http';
 import {PassThrough} from 'node:stream';
+import {createInterface} from 'node:readline';
 import {setTimeout as delay} from 'node:timers/promises';
 import {serveIB} from '../tools/ib-launcher.mjs';
 
@@ -20,31 +20,29 @@ test('launcher exposes setup failure and Retry recovers without changing the app
  await mkdir(join(root,'tools'));
  await copyFile('tools/ib-requirements.txt',join(root,'tools','ib-requirements.txt'));
  let pythonAvailable=false, restarts=0, retries=0;
- const backend=createServer((req,res)=>{
-  if(req.method==='POST'&&req.url==='/retry')retries++;
-  res.writeHead(200,{'content-type':'application/json'});
-  res.end(JSON.stringify({status:'Connected',connected:true}));
- });
- await new Promise(resolve=>backend.listen(0,'127.0.0.1',resolve));
  const fake=(_command,args)=>{
-  const child=new EventEmitter();child.stdout=new PassThrough();child.kill=()=>child.emit('exit',null);
+  const child=new EventEmitter();child.stdout=new PassThrough();child.stdin=new PassThrough();child.kill=()=>{child.emit('exit',null);child.stdin.end();child.stdout.end();};
   queueMicrotask(()=>{
    if(args[0]==='-u'){
-    restarts++;child.stdout.write(`${backend.address().port}\n`);
+    restarts++;child.stdout.write('{"ready":true}\n');
+    const input=createInterface({input:child.stdin});
+    input.on('line',line=>{
+     const {id,route}=JSON.parse(line);if(route==='retry')retries++;
+     child.stdout.write(JSON.stringify({id,status:200,data:{status:'Connected',connected:true}})+'\n');
+    });
    }else child.emit('exit',pythonAvailable?0:1);
   });
   return child;
  };
  const manager=await serveIB(root,{}, {spawnProcess:fake});
- const {IB_BRIDGE_PORT:port,IB_BRIDGE_SECRET:secret}=Object.fromEntries(manager.bindings.filter(x=>x!=='--binding').map(x=>x.split('=')));
- const call=async (path='status',method='GET')=>(await fetch(`http://127.0.0.1:${port}/${path}`,{method,headers:{Authorization:`Bearer ${secret}`}})).json();
+ const call=async(path='status',method='GET')=>(await manager.handle(new Request(`http://ib.internal/${path}`,{method}))).json();
  try{
-  assert.equal((await fetch(`http://127.0.0.1:${port}/status`)).status,401);
+  assert.equal((await manager.handle(new Request('http://ib.internal/order',{method:'POST'}))).status,404);
   const failed=await until(call,r=>r.status==='Unavailable');assert.match(failed.detail,/Python 3\.10/);
   pythonAvailable=true;
   assert.equal((await call('retry','POST')).status,'Starting');
   await until(call,r=>r.connected);
   assert.equal(restarts,1);
   assert.equal((await call('retry','POST')).connected,true);assert.equal(retries,1);
- }finally{await manager.close();await new Promise(resolve=>backend.close(resolve));await rm(root,{recursive:true,force:true});}
+ }finally{manager.close();await rm(root,{recursive:true,force:true});}
 });

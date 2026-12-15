@@ -3,7 +3,6 @@ import asyncio
 from collections import OrderedDict
 from contextlib import closing
 from datetime import date, datetime, time, timezone
-import hmac
 import json
 import logging
 import math
@@ -11,12 +10,12 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import sys
 import time as clock
 import xml.etree.ElementTree as ET
 from zoneinfo import ZoneInfo
 
-from aiohttp import web
-from ib_async import IB, Option, Stock
+from ib_async import IB, Option, Stock, StartupFetchNONE
 
 NY = ZoneInfo('America/New_York')
 SYMBOL = re.compile(r'[A-Z][A-Z0-9.-]{0,9}')
@@ -157,7 +156,7 @@ class Gateway:
             pass
         self.retry_event.clear()
 
-    async def run(self, host, ports, client_id):
+    async def run(self, host, ports, client_id, timeout=4):
         backoff = 1
         while True:
             if not self.ib.isConnected():
@@ -167,7 +166,7 @@ class Gateway:
                 self.client_conflict = False
                 for port in ports:
                     try:
-                        await self.ib.connectAsync(host, port, clientId=client_id, timeout=3, readonly=True, fetchFields=0)
+                        await self.ib.connectAsync(host, port, clientId=client_id, timeout=timeout, readonly=True, fetchFields=StartupFetchNONE)
                         self.ib.reqMarketDataType(self.market_type)
                         self.connected, self.status = True, 'Connected'
                         self.detail = f'Connected to IB Gateway/TWS on port {port}. Live or delayed quotes depend on your IB subscriptions.'
@@ -175,6 +174,7 @@ class Gateway:
                         asyncio.create_task(self.warm())
                         break
                     except Exception as error:
+                        logging.debug('IB handshake failed on %s: %s', port, error)
                         timed_out |= isinstance(error, (TimeoutError, asyncio.TimeoutError))
                         self.ib.disconnect()
                 else:
@@ -475,27 +475,30 @@ async def serve():
     watch = os.environ['VERDANT_IB_WATCH'].split(',')
     gateway = Gateway(ib, watch, max(24, min(500, int(os.getenv('IB_MAX_LINES', '96')))),
                       int(os.getenv('IB_MARKET_DATA_TYPE', '3')))
-    token = os.environ['VERDANT_IB_TOKEN']
     cache_path = os.getenv('IB_VMI_CACHE')
-    ports = (int(os.environ['IB_PORT']),) if os.getenv('IB_PORT') else (4002, 4001, 7497, 7496)
+    port = int(os.getenv('IB_PORT') or '0')
+    ports = (port,) if port else (7496, 7497, 4001, 4002)
     host = os.getenv('IB_HOST', '127.0.0.1')
     client_id = int(os.getenv('IB_CLIENT_ID', '71'))
-    if client_id < 1 or gateway.market_type not in DATA_TYPE:
-        raise ValueError('Use a positive IB_CLIENT_ID and IB_MARKET_DATA_TYPE from 1 to 4.')
+    timeout = float(os.getenv('IB_CONNECT_TIMEOUT', '4'))
+    if client_id < 1 or gateway.market_type not in DATA_TYPE or not 0 <= port <= 65535 or not 0 < timeout <= 30:
+        raise ValueError('Check IB_PORT, IB_CLIENT_ID, IB_CONNECT_TIMEOUT and IB_MARKET_DATA_TYPE.')
 
-    async def handle(request):
-        if not hmac.compare_digest(request.headers.get('Authorization', '').encode(), f'Bearer {token}'.encode()):
-            return web.json_response({'error': 'Unauthorized.'}, status=401)
-        route, q = request.match_info['route'], request.query
+    def send(payload):
+        print(json.dumps(payload, allow_nan=False, separators=(',', ':')), flush=True)
+
+    async def handle(message):
+        request_id, route, q = message['id'], message['route'], message['params']
         symbol = q.get('symbol', 'SPY')
+        status = 200
         try:
             if route == 'status':
-                return web.json_response(gateway.connection_status())
-            if route == 'retry' and request.method == 'POST':
-                return web.json_response(gateway.retry())
-            if not SYMBOL.fullmatch(symbol):
+                data = gateway.connection_status()
+            elif route == 'retry':
+                data = gateway.retry()
+            elif not SYMBOL.fullmatch(symbol):
                 raise ValueError('Invalid ticker symbol.')
-            if route == 'quotes':
+            elif route == 'quotes':
                 symbols = list(dict.fromkeys(q.get('symbols', '').split(',')))
                 if len(symbols) > 24 or not all(SYMBOL.fullmatch(s) for s in symbols):
                     raise ValueError('Invalid quote symbols.')
@@ -509,28 +512,38 @@ async def serve():
             elif route == 'fundamentals':
                 data = await gateway.fundamentals(symbol, cache_path)
             else:
-                return web.json_response({'error': 'Not found.'}, status=404)
-            return web.json_response(data)
+                status, data = 404, {'error': 'Not found.'}
         except PacingError as error:
-            return web.json_response({'error': str(error)}, status=429)
+            status, data = 429, {'error': str(error)}
         except (KeyError, ValueError) as error:
-            return web.json_response({'error': str(error)}, status=503)
+            status, data = 503, {'error': str(error)}
+        except Exception:
+            logging.exception('IB request failed')
+            status, data = 503, {'error': 'IB could not complete this request. See the Trading window.'}
+        try:
+            send(dict(id=request_id, status=status, data=data))
+        except (ValueError, TypeError):
+            send(dict(id=request_id, status=503, data={'error': 'IB returned invalid quote data.'}))
 
-    app = web.Application()
-    app.router.add_get('/{route}', handle)
-    app.router.add_post('/{route:retry}', handle)
-    runner = web.AppRunner(app, access_log=None)
-    await runner.setup()
+    # Like VMI, IB runs on its own event loop independently of app login.
+    # App traffic comes through process pipes, not a second HTTP server.
+    watchdog = asyncio.create_task(gateway.run(host, ports, client_id, timeout))
+    pending = set()
+    send(dict(ready=True))
     try:
-        # Port 0 allocates a private endpoint without a free-port race.
-        await web.TCPSite(runner, '127.0.0.1', 0).start()
-        print(runner.addresses[0][1], flush=True)
-        await gateway.run(host, ports, client_id)
+        while line := await asyncio.to_thread(sys.stdin.buffer.readline):
+            task = asyncio.create_task(handle(json.loads(line)))
+            pending.add(task)
+            task.add_done_callback(pending.discard)
     finally:
+        for task in (*pending, watchdog):
+            task.cancel()
+        await asyncio.gather(*pending, watchdog, return_exceptions=True)
         ib.disconnect()
-        await runner.cleanup()
 
 
 if __name__ == '__main__':
-    logging.getLogger('ib_async').setLevel(logging.CRITICAL)
+    debug = os.getenv('VERDANT_IB_DEBUG') == '1'
+    logging.basicConfig(level=logging.DEBUG if debug else logging.WARNING)
+    logging.getLogger('ib_async').setLevel(logging.WARNING if debug else logging.CRITICAL)
     asyncio.run(serve())

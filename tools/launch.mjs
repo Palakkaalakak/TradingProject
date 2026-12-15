@@ -3,9 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { serveIB } from './ib-launcher.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const host = '127.0.0.1';
@@ -56,15 +54,6 @@ async function requireFreePort() {
   });
 }
 
-async function ready() {
-  try {
-    const res = await fetch(`${url}/api/session`, { signal: AbortSignal.timeout(900) });
-    if (!res.ok) return null;
-    const body = await res.json();
-    return body.localhost === true && typeof body.setupAllowed === 'boolean' ? body : null;
-  } catch { return null; }
-}
-
 async function openBrowser(target) {
   if (args.includes('--no-browser')) return;
   const [program, openerArgs] = windows ? ['rundll32.exe', ['url.dll,FileProtocolHandler', target]]
@@ -87,36 +76,41 @@ async function machineKey() {
   return key;
 }
 
-async function serve(ibBindings=[]) {
-  const setupKey = randomBytes(32).toString('hex');
-  const bindings = ['--binding', 'VERDANT_LOCAL_SETUP=1', '--binding', `VERDANT_MACHINE_KEY=${await machineKey()}`, '--binding', `BOOTSTRAP_KEY=${setupKey}`];
-  const child = spawn(process.execPath, [wrangler, 'pages', 'dev', 'dist', '--ip', host, '--port', String(port), ...bindings, ...ibBindings], { cwd: root, stdio: 'inherit', env });
-  let stopped = false;
-  const closing = done(child).catch(error => ({ error })).finally(() => { stopped = true; });
-  let intentional = false;
-  const stop = () => { intentional = true; child.kill(); };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
-  try {
-    const deadline = Date.now() + 45_000;
-    while (!stopped && Date.now() < deadline) {
-      const session = await ready();
-      if (session && !stopped) {
-        console.log(`Verdant is ready at ${url}. Close this window or press Ctrl+C to stop.`);
-        await openBrowser(session.setupAllowed ? `${url}/#local-setup=${setupKey}` : url);
-        const result = await closing;
-        if (!intentional && result.code !== 0) throw result.error || new Error('The local server exited unexpectedly.');
-        return;
-      }
-      await delay(250);
-    }
-    if (intentional) return;
-    if (stopped) throw (await closing).error || new Error('The local server stopped before it was ready.');
-    throw new Error('The local server did not become ready. Check the Wrangler output above.');
-  } finally {
-    if (!stopped) child.kill();
-    process.removeListener('SIGINT', stop);
-    process.removeListener('SIGTERM', stop);
+async function serve() {
+  const [{Miniflare,convertV4MiniflareOptions},{unstable_readConfig},{serveIB}]=await Promise.all([
+    import('miniflare'),import('wrangler'),import('./ib-launcher.mjs')
+  ]);
+  const config=unstable_readConfig({config:join(root,'wrangler.jsonc')});
+  const setupKey=randomBytes(32).toString('hex');
+  const bindings={VERDANT_LOCAL_SETUP:'1',VERDANT_MACHINE_KEY:await machineKey(),BOOTSTRAP_KEY:setupKey};
+  const d1Databases=Object.fromEntries(config.d1_databases.map(db=>[db.binding,db.preview_database_id||db.database_id]));
+  const ib=await serveIB(root,env);
+  let runtime,stop;
+  const shutdown=new Promise(resolve=>{stop=resolve;});
+  process.once('SIGINT',stop);
+  process.once('SIGTERM',stop);
+  try{
+    runtime=new Miniflare(convertV4MiniflareOptions({
+      host,port,name:config.name,compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,
+      modules:true,scriptPath:join(root,'dist','_worker.js'),bindings,d1Databases,
+      // Same database as `wrangler d1 migrations apply --local`.
+      resourcePersistencePath:join(root,'.wrangler','state','v3'),
+      assets:{directory:join(root,'public'),binding:'ASSETS',routerConfig:{has_user_worker:true},run_worker_first:true},
+      serviceBindings:{IB:ib.handle}
+    }));
+    await runtime.ready;
+    const response=await runtime.dispatchFetch(`${url}/api/session`);
+    if(!response.ok)throw Error('The local workspace database could not be opened. Check the Trading window.');
+    const session=await response.json();
+    if(!session.localhost)throw Error('The local workspace did not start on loopback.');
+    console.log(`Verdant is ready at ${url}. IB connects in the background. Close this window or press Ctrl+C to stop.`);
+    await openBrowser(session.setupAllowed ? `${url}/#local-setup=${setupKey}` : url);
+    await shutdown;
+  }finally{
+    process.removeListener('SIGINT',stop);
+    process.removeListener('SIGTERM',stop);
+    ib.close();
+    await runtime?.dispose();
   }
 }
 
@@ -134,8 +128,7 @@ try {
     if (code !== 0) throw new Error('Access reset failed. See the database output above.');
     console.log('All local accounts, admin setup and trading records were deleted.');
   }
-  const ib=await serveIB(root,env);
-  try{await serve(ib.bindings);}finally{await ib.close();}
+  await serve();
 } catch (error) {
   console.error(`Trading startup: ${error.message}`);
   process.exitCode = 1;

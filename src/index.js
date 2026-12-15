@@ -156,7 +156,10 @@ app.post('/api/work/plans/:id/run',async c=>{
  if(result.exit){const x=result.exit;batch.push(query(c,`INSERT OR IGNORE INTO exits SELECT id,?,?,? FROM trades WHERE id=? AND account=? AND effective=?`,stamp(x.date),recorded,JSON.stringify({value:x.price*(long?1:-1),fee:p.fee,notes:`${x.reason}. Estimated session fill; exact time unknown.${result.ambiguous?' Both exits touched; assumed stop first.':''}`,provenance}),tradeId,account,existing?.effective||stamp(result.entry.date)));}
  const changes=batch.length?(await c.env.DB.batch(batch)).some(r=>r.meta.changes):false;return c.json({...result,applied:changes,note:changes?'Estimated fills recorded.':'No new fills.'});
 });
-app.get('/api/ready',c=>c.json({ok:true,mode:'paper'}));
+app.get('/api/ready',async c=>{
+ const ib=c.env.IB?await market.status(c.env):null;
+ return c.json({ok:true,mode:'paper',...(ib?{ib:{connected:ib.connected,status:ib.status}}:{})});
+});
 app.all('/api/*',c=>c.json({error:'Unknown API route.'},404));
 app.get('*',c=>c.env.ASSETS.fetch(c.req.raw));
 export default app;

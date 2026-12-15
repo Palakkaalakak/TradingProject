@@ -4,14 +4,14 @@ import {presets,profile,pnl,mid,model,expirationTime,createSpread,sizeTrade,back
 
 test('entry quotes preserve provenance and exclude stale, undated and future quotes from movement groups',async()=>{
  const effective='2026-12-02T16:00:00Z',at=Date.parse(effective);
- const env={IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'};
  const q={last:100.25,changePct:0,volume:500,averageVolume:700,tradeTime:at-15*60000,dataType:'Delayed'};
- const client=marketClient({fetcher:async (url,options)=>{
-  assert.equal(new URL(url).origin,'http://127.0.0.1:43210');
+ const client=marketClient();
+ const env={IB:{fetch:async (url,options)=>{
+  assert.equal(new URL(url).origin,'http://ib.internal');
   assert.equal(new URL(url).searchParams.get('symbols'),'AAPL,SPY,QQQ,IWM');
-  assert.equal(options.headers.Authorization,'Bearer test');
+  assert.equal(options.method,'GET');
   return Response.json({AAPL:{...q,name:'Apple Inc.',exchange:'NASDAQ'},SPY:{...q,tradeTime:at-31*60000},QQQ:{...q,tradeTime:at+1},IWM:{...q,tradeTime:null}});
- }});
+ }}};
  const {company,...market}=await client.entryQuotes(env,'AAPL',effective);
  assert.deepEqual(company,{name:'Apple Inc.',type:'stock',exchange:'NASDAQ',source:'IBKR'});
  assert.equal(market.security.status,'delayed');assert.equal(market.security.changePct,0);assert.equal(market.security.volume,500);
@@ -60,9 +60,9 @@ test('stock replay handles gaps, ambiguity and reversed chronology',()=>{
  assert.equal(backfill(p,[{...a,low:null}]).entry,null);assert.equal(backfill(p,[a]).exit,null);
 });
 test('IB read paths preserve incremental ticks; outages never fall back to simulation',async()=>{
- const env={IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'};
  let calls=0;
- const client=marketClient({fetcher:async url=>{
+ const client=marketClient({fetcher:async ()=>new Response(null,{status:503})});
+ const env={IB:{fetch:async url=>{
   const request=new URL(url);
   if(request.pathname==='/status')return Response.json({connected:true,status:'Connected'});
   if(request.pathname==='/quotes')return Response.json({SPY:{spot:525,changePct:0,dataType:'Live'}});
@@ -72,7 +72,7 @@ test('IB read paths preserve incremental ticks; outages never fall back to simul
   assert.equal(request.searchParams.get('focus'),'1');
   if(++calls>2)return Response.json({error:'IB is disconnected.'},{status:503});
   return Response.json({spot:525,rows:[{bid:calls===1?null:1,ask:calls===1?null:2,last:null}]});
- }});
+ }}};
  assert.equal((await client.chain(env,'SPY',date,{start:20,focus:true})).priced,0);
  assert.equal((await client.chain(env,'SPY',date,{start:20,focus:true})).priced,1);
  await assert.rejects(client.chain(env,'SPY',date,{start:20,focus:true}),/disconnected/);
@@ -91,21 +91,22 @@ test('measured demo cold/warm matrix: all symbols and all expirations',async t=>
 });
 
 test('Yahoo is keyless, cached, stock-display-only and stops when IB reconnects',async()=>{
- const env={IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'};
  let connected=false,yahoo=[];
  const client=marketClient({now:()=>now,fetcher:async (url,options)=>{
   const u=new URL(url);
-  if(u.host==='query2.finance.yahoo.com'){
+  assert.equal(u.host,'query2.finance.yahoo.com');
    assert.equal(options.headers.Authorization,undefined);
    yahoo.push(u.pathname);
    return Response.json({chart:{result:[{meta:{regularMarketPrice:112,regularMarketTime:now/1000-3600,
     currency:'USD',instrumentType:'EQUITY',regularMarketChangePercent:.5}}]}});
-  }
+ }});
+ const env={IB:{fetch:async(url,options)=>{
+  const u=new URL(url);
   if(u.pathname==='/status')return Response.json({connected,status:connected?'Connected':'Disconnected'});
   if(u.pathname==='/retry'){assert.equal(options.method,'POST');connected=true;return Response.json({connected});}
   if(u.pathname==='/quotes')return Response.json(connected?{SPY:{spot:115,dataType:'Live'}}:{});
   return Response.json({error:'IB disconnected.'},{status:503});
- }});
+ }}};
  const offline=await client.market(env,false,'BRK.B');
  assert.equal(offline.share.price,112);assert.equal(offline.share.source,'Yahoo Finance');assert.match(offline.share.quality,/stale/);
  assert.equal(offline.watch.SPY[1],112);assert.ok(yahoo.some(path=>path.endsWith('/BRK-B')));

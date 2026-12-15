@@ -97,12 +97,12 @@ test('historical stock plan supports preview, next-run exit, and deduplication',
  assert.deepEqual(trades[0].entrySnapshot.market,{status:'prior-session',source:'Uploaded daily bars',priorSession:prior});
 });
 test('trade snapshots stay attached after closing; a provider failure does not block logging',async t=>{
- const provider=t.mock.method(globalThis,'fetch',async()=>Response.json({}, {status:503}));
- const {setup,register,request}=fixture({IB_BRIDGE_PORT:'43210',IB_BRIDGE_SECRET:'test'});await setup();
+ const IB={fetch:t.mock.fn(async()=>Response.json({}, {status:503}))};
+ const {setup,register,request}=fixture({IB});await setup();
  const token=await tokenOf(await register('snapshot'));
  const send=(path,data)=>request('work/'+path,{method:data?'POST':'GET',token,data});
  const open=await send('trades',{...payload,snapshotMode:'demo',entryLabels:{sector:'  Technology ',conditions:' Gap up, Volume  Surge, GAP UP '},entrySnapshot:{version:99}});
- assert.equal(open.status,201);const {id}=await open.json();assert.equal(provider.mock.callCount(),0);
+ assert.equal(open.status,201);const {id}=await open.json();assert.equal(IB.fetch.mock.callCount(),0);
  const list=async()=>(await (await send('trades')).json()).trades;
  const [trade]=await list();const snapshot=trade.entrySnapshot;
  assert.equal(snapshot.version,1);assert.equal(snapshot.effective,trade.effective);
@@ -112,7 +112,7 @@ test('trade snapshots stay attached after closing; a provider failure does not b
  assert.deepEqual((await list())[0].entrySnapshot,snapshot);
  const unavailable=await send('trades',{...payload,symbol:'XYZ'});assert.equal(unavailable.status,201);
  const failed=(await list()).find(x=>x.symbol==='XYZ');assert.equal(failed.entrySnapshot.market.status,'provider-unavailable');
- assert.equal(provider.mock.callCount(),1);
+ assert.equal(IB.fetch.mock.callCount(),1);
 });
 
 test('setup is operator-only and transactional; sessions are never sent as cookies',async()=>{
@@ -222,7 +222,9 @@ test('startup defaults to localhost even with a stale shared URL environment set
  assert.match(normal.stderr,/Port 3000 is already in use/);
  assert.doesNotMatch(normal.stdout,/old\.example/);
  assert.match(launch('--reset-access').stderr,/explicit --owner-server/);
- assert.match(readFileSync(new URL('../Update Trading.bat',import.meta.url),'utf8'),/call "Start Trading\.bat" %\*/);
+ const updater=readFileSync(new URL('../Update Trading.bat',import.meta.url),'utf8');
+ assert.match(updater,/git merge --ff-only FETCH_HEAD/);
+ assert.doesNotMatch(updater,/^\s*(?:call|start|node(?:\.exe)?)\s/im);
 });
 
 test('new accounts require a unique case-insensitive username, not an email',async()=>{

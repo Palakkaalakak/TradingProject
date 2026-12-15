@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import runpy
 import sqlite3
+import struct
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace as NS
 import unittest
@@ -84,6 +85,57 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(ib.wrapper.reqId2Ticker), 45)
         self.assertNotIn(1, ib.cancelled)
         self.assertEqual(ib.requests.count('OPT'), 1)
+
+    async def test_real_ib_async_handshake_uses_typed_startup_flags(self):
+        def frame(*fields):
+            data = ('\0'.join(map(str, fields)) + '\0').encode()
+            return struct.pack('!I', len(data)) + data
+
+        active = set()
+        market_type = asyncio.Event()
+
+        async def accept(reader, writer):
+            active.add(writer)
+            try:
+                if await reader.readexactly(4) != b'API\0':
+                    return
+                size, = struct.unpack('!I', await reader.readexactly(4))
+                await reader.readexactly(size)
+                writer.write(frame(178, '20261215 12:00:00 EST'))
+                while True:
+                    size, = struct.unpack('!I', await reader.readexactly(4))
+                    msg = (await reader.readexactly(size)).split(b'\0')
+                    if msg[0] == b'71':
+                        writer.write(frame(9, 1, 1000) + frame(15, 1, 'DU999999'))
+                    elif msg[0] == b'61':
+                        writer.write(frame(62, 1))
+                    elif msg[0] == b'59':
+                        market_type.set()
+                    elif msg[0] == b'9':
+                        writer.write(frame(52, 1, msg[2].decode()))
+                    await writer.drain()
+            except (asyncio.IncompleteReadError, ConnectionError):
+                pass
+            finally:
+                active.discard(writer)
+                writer.close()
+
+        server = await asyncio.start_server(accept, '127.0.0.1', 0)
+        port = server.sockets[0].getsockname()[1]
+        ib = IB()
+        gateway = Gateway(ib, [])
+        task = asyncio.create_task(gateway.run('127.0.0.1', (port,), 71, timeout=1))
+        try:
+            await asyncio.wait_for(market_type.wait(), 2)
+            self.assertTrue(gateway.connection_status()['connected'])
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            ib.disconnect()
+            for writer in list(active):
+                writer.close()
+            server.close()
+            await server.wait_closed()
 
     async def test_retry_wakes_socket_probe_without_restarting_bridge(self):
         class LateGateway(MockIB):

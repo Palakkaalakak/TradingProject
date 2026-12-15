@@ -28,8 +28,7 @@ git merge-base --is-ancestor HEAD FETCH_HEAD || (
 git merge --ff-only FETCH_HEAD || goto :failed
 echo.
 git log -1 --format="Updated to %%h - %%s"
-echo Opening Verdant.
-call "Start Trading.bat" %* || exit /b 1
+echo Update complete. Run Start Trading.bat when you want to open Verdant.
 exit /b 0
 
 :failed
