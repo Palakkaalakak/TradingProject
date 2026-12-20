@@ -2,6 +2,13 @@
 
 Add a dated entry here in the same change set as every contribution. Newest entries go first. Include author, scope, reason, validation, and open work; update [Learning_doc.md](Learning_doc.md) with reusable findings. See [AGENTS.md](AGENTS.md).
 
+## 2026-12-20 — Quicker option windows and reference-informed research tools
+
+- **Author:** AI coding assistant.
+- **Changes:** Options Lab requests nine near-spot strikes by default, reuses warm lines when widened, and shows either verified option side while a slow catalog continues. Added cancellation, request deadlines and retry backoff; option scans disclose missing quote, open-interest and delta coverage. Reviewed the 60 scanner text files, two Word documents and five workbook tabs as references without adding the originals to the repository. Expanded scanner profiles and presets, refined Trend Retracement and Slingshot, separated watch and structure evidence from paper tickets, and added a workbook-inspired expectancy and drawdown tool to Guided Session. No live routing or data migration.
+- **Verification:** 48 Node tests, seven Python bridge tests, production build, `git diff --check`, and mocked mobile Chromium for strike-window selection, expectancy and scanner pivot rendering. The delayed-catalog fixture returned both sides in about 0.23 s while the full catalog remained blocked; the narrow window opened 18 option subscriptions instead of 42 in the fixture.
+- **Open:** Live IBKR latency, quote entitlements and platform scan parity are unverified. Daily-bar profiles are research aids, not a port of every variant. The workbook’s valuation sheets are not imported.
+
 ## 2026-12-15 — Guided sessions, Stock Desk, and VMI fundamentals refresh
 
 - **Author:** AI coding assistant.

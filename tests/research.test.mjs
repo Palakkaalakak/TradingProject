@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizedBars,optionScan,priceScan,quoteComparison,strategyGuide} from '../public/research.js';
-import {presets} from '../public/engine.js';
+import {presets,tradeExpectancy} from '../public/engine.js';
 
 const bar=(date,open,high,low,close)=>({date,open,high,low,close});
 test('completed price evidence rejects duplicate, weekend, future and impossible bars and recognizes Force Strike',()=>{
@@ -123,4 +123,43 @@ test('benchmark comparisons use matching dates and stale or missing revenue cann
  assert.deepEqual(selectScanResults(rows,{minGrowth:0,minDollar:1e7}).map(r=>r.symbol),['FRESH']);
  assert.equal(selectScanResults(rows,{minRelative:0}).length,0);
  assert.equal(rankScanResults(rows,'revenue')[0].symbol,'FRESH');
+});
+
+test('swing pivots are only emitted on the third completed right-hand bar',()=>{
+ const bars=fixture(7).map((b,i)=>({...b,high:i===3?120:110,low:95+i}));
+ assert.equal(scanSetups(bars.slice(0,-1),{ids:['swing']}).signals.length,0);
+ const {signals:[hit]}=scanSetups(bars,{ids:['swing']});
+ assert.ok(hit);
+ assert.equal(hit.date,bars[6].date);
+ assert.equal(hit.phase,'Structure');
+ assert.equal(hit.level,120);
+ assert.match(hit.reason,new RegExp(bars[3].date));
+});
+
+test('365-session base watch and multi-average retracement disclose their evidence',()=>{
+ const bars=fixture(365).map((b,i)=>({...b,open:49+i/4,close:50+i/4,high:51+i/4,low:48+i/4,volume:350000}));
+ const ids=['base-ready','pullback'];
+ assert.ok(scanSetups(bars.slice(1),{ids}).unavailable.includes('base-ready'));
+ bars.at(-2).low=120;
+ const {signals}=scanSetups(bars,{ids});
+ assert.equal(signals.find(h=>h.profile==='base-ready')?.phase,'Watch');
+ assert.match(signals.find(h=>h.profile==='pullback')?.reason??'',/SMA50.*four sessions/);
+});
+
+test('option scanner labels missing inputs as a coverage issue, not illiquidity',()=>{
+ const chain={source:'IBKR',spot:100,expiry:'2025-02-21',rows:[{strike:100,right:'C',bid:1,ask:1.1,oi:null}]};
+ const options=optionScan(chain,Date.parse('2025-01-10'));
+ assert.equal(options.near,0);
+ assert.equal(options.coverage.quoted,1);
+ assert.match(options.coverage.warning,/open interest/);
+ assert.equal(selectScanResults([{symbol:'SPY',options}],{kind:'options',show:'issues'}).length,1);
+});
+
+test('trade expectancy includes both round-trip costs and compounding',()=>{
+ const assumptions={winRate:50,winR:1.5,lossR:1,costR:.05,risk:2,losses:5};
+ const r=tradeExpectancy(assumptions);
+ assert.equal(r.expectedR,.2);
+ assert.ok(Math.abs(r.breakEven-42)<1e-9);
+ assert.ok(Math.abs(r.drawdown-10.068183867)<.01);
+ assert.throws(()=>tradeExpectancy({...assumptions,risk:100}));
 });

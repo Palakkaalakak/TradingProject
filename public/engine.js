@@ -76,6 +76,13 @@ export function createSpread(name,chains,spot,target=spot,width=5){
  });
  return result.sort((a,b)=>a.index-b.index).map(x=>x.leg);
 }
+// Independent binary outcomes and a fixed fraction of current equity. Stress is not a forecast.
+export function tradeExpectancy({winRate,winR,lossR,costR,risk,losses}){
+ if(![winRate,winR,lossR,costR,risk,losses].every(Number.isFinite)||winRate<0||winRate>100||winR<=0||lossR<=0||costR<0||risk<=0||risk>100||!Number.isInteger(losses)||losses<1||losses>100||risk*(lossR+costR)>100)
+  throw Error('Check assumptions: the modeled loss plus costs may not exceed 100% of equity per trade.');
+ const p=winRate/100, expectedR=p*winR-(1-p)*lossR-costR;
+ return {expectedR,breakEven:(lossR+costR)/(winR+lossR)*100,drawdown:(1-(1-risk/100*(lossR+costR))**losses)*100};
+}
 export function sizeTrade({equity,risk,unitRisk,fee=0,cap=equity,reserve=0}){
  if(!(unitRisk>0&&Number.isFinite(unitRisk)))return 0;
  return Math.max(0,Math.floor(Math.min(equity*risk/100/(unitRisk+fee),reserve>0?cap/(reserve+fee):Infinity)));

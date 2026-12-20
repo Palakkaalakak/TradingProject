@@ -15,14 +15,22 @@ export const profiles=[
  ['consolidation','Breakout From Consolidation','Stock',stock,'part-v--market-snapper-strategy-modules-two--three','20-session breakout after range contraction','Confirm which consolidation pattern, relative-strength rank and earnings.'],
  ['explosive','Explosive Breakout','Stock',stock,'introduction-to-the-third-lesson-block-the-explosive-breakout-strategy','Range breakout with relative volume and range expansion','Review the consolidation and catalyst; daily data cannot time intraday fills.'],
  ['mvr','Momentum Value Rotation (MVR)','Stock',stock,'the-complete-mvr-entry-rulebook','Bullish candle, rising lows, above SMA50 and OBV above EMA20','Validate earnings, valuation, benchmark relative strength and monthly ranking separately.'],
- ['smr','Slingshot Mean Reversion (SMR)','Stock',stock,'the-slingshot-mean-reversion-smr-strategy','Bollinger touch, stochastic extreme and directional rejection','Confirm strong support/resistance, trend and entry placement.'],
+ ['smr','Slingshot Mean Reversion (SMR)','Stock',stock,'the-slingshot-mean-reversion-smr-strategy','Recent EMA-centered Bollinger touch and Full %K / %D confirmation','Confirm strong support/resistance, trend and entry placement.'],
  ['bmr','Bollinger Mean Reversion (BMR)','Stock',stock,'the-bmr-strategy-methodology-and-expectancy','Band pierce, 2/3 wick and a six-month extreme','Confirm oscillator divergence, steepness and SPY regime; this is not full BMR validation.'],
  ['capitulation','Capitulation','Stock',stock,'capitulation-trading-and-the-course-closing-filters','10/260-session Williams %R extremes and one-white-soldier proxy','Check SPY above EMA20, the downtrend and room to the averages.'],
  ['engulfing','Engulfing Reversal','Stock',stock,'bullish-and-bearish-engulfing-patterns','Engulfing body at a recent range extreme','Confirm meaningful support or resistance and the broader trend.'],
  ['pin','Pin Bar Rejection','Stock',stock,'the-pin-bar-bullish-and-bearish','Dominant rejection wick at a recent range extreme','Confirm the level and do not treat the wick alone as a trigger.'],
+ ['inside-ready','Inside Bar Watch','PAM',pam,'inside-bar-break-ibb-a-non-manipulation-fractal-continuation-strategy','Directional four-bar trend and inside bar; break not confirmed','Watch the mother bar boundary; a setup is not a fill.'],
+ ['flush','Flush Reversal','PAM',pam,'part-four-majority-flush-and-the-ur1dr1-reversal-structures','Wide ATR flush, directional slope and a rejection close','Confirm meaningful support or resistance. Near-SMA200 evidence uses a quarter ATR buffer.'],
+ ['channel','Channel Continuation','PAM',pam,'trend-continuation-strategy-one-uc1-and-dc1','Directional SMA20/50 flow and an execution candle near the averages','Review divergence, room to the next level and the intended chart timeframe.'],
+ ['swing','Confirmed Swing Pivot','PAM',pam,'part-four-majority-flush-and-the-ur1dr1-reversal-structures','Three completed sessions on each side of the pivot','The signal is dated on confirmation, three sessions after the pivot.'],
+ ['impulse-ema','Impulse Pullback · EMA Cross','Stock',stock,'trend-continuation-versus-counter-trend-setups','6/18 EMA cross with trend alignment and recent MACD confirmation','Review price structure and the planned trigger.'],
+ ['impulse-macd','Impulse Pullback · MACD Cross','Stock',stock,'trend-continuation-versus-counter-trend-setups','MACD histogram cross with aligned 18/50/100/200 EMAs','Review price structure and the planned trigger.'],
+ ['base-ready','Breakout Base Watch','Stock',stock,'the-breakout-within-base-strategy--formal-rules','Trend template with rising SMA200 and position in the annual range','This is a trend prefilter, not a confirmed base or breakout.'],
  ['options','Options liquidity shortlist','Options',options,'part-vii--entry-criteria-trade-management--scanning-for-trades','Usable quotes and open interest; Iron Condor / Jade Lizard previews','Check earnings, IV rank, collateral, assignment and actual fills.']
 ].map(([id,name,family,file,anchor,rule,review])=>({id,name,family,url:sourceLink(file,anchor),rule,review}));
 export const priceProfiles=profiles.filter(p=>p.family!=='Options');
+const phaseByProfile={'inside-ready':'Watch','base-ready':'Watch',swing:'Structure'};
 export const manualCourse=[
  ['PAM','Majority Flush / UR1 / DR1',pam,'part-four-majority-flush-and-the-ur1dr1-reversal-structures','Mark the X/Y levels, locate the flush and confirm structure on the intended timeframe.'],
  ['PAM','Sweet Spot Entry / Exit',pam,'part-iii--manipulation-candle-patterns--the-sweet-spot-entryexit-method','Mark meaningful supply or demand and confirm the candle and intended execution level.'],
@@ -41,6 +49,16 @@ const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
 const avg=(bars,n,key='close')=>bars.length>=n&&bars.slice(-n).every(b=>Number.isFinite(b[key]))?mean(bars.slice(-n).map(b=>b[key])):null;
 const ext=(bars,key,fn)=>fn(...bars.map(b=>b[key]));
 const ema=(xs,n)=>xs.reduce((a,b)=>a+(b-a)*2/(n+1));
+function emaSeries(xs,n){
+ let previous;
+ return xs.map(x=>Number.isFinite(x)?previous=previous==null?x:previous+(x-previous)*2/(n+1):null);
+}
+const slope=xs=>xs.reduce((sum,x,i)=>sum+(i-(xs.length-1)/2)*x,0);
+const crossed=(xs,i,n,long)=>{
+ const sign=long?1:-1;
+ for(let j=i;j>i-n&&j>0;j--)if(sign*xs[j]>0&&sign*xs[j-1]<=0)return true;
+ return false;
+};
 function range(bars,n){const w=bars.slice(-n);return [ext(w,'low',Math.min),ext(w,'high',Math.max)];}
 function oscillator(bars,n){if(bars.length<n)return null;const [low,high]=range(bars,n);return high>low?100*(bars.at(-1).close-low)/(high-low):null;}
 function atr(bars,n){return mean(bars.slice(-n).map((b,i)=>{const close=bars.at(i-n-1).close;return Math.max(b.high-b.low,Math.abs(b.high-close),Math.abs(b.low-close));}));}
@@ -48,12 +66,20 @@ export function scanSetups(bars,{ids=priceProfiles.map(p=>p.id),mode='focused',l
  const signals=[], seen=new Set(), refined=mode==='focused';
  const latest=bars.at(-1), adv20=avg(bars,20,'volume'), precedingVol=avg(bars.slice(0,-1),20,'volume');
  const indicators={close:latest?.close??null,adv20,sma50:avg(bars,50),sma200:avg(bars,200),atr14:bars.length>=15?atr(bars,14):null,rvol:precedingVol>0&&Number.isFinite(latest?.volume)?latest.volume/precedingVol:null};
- const needs={engulfing:refined?11:3,pin:refined?11:3,sweep:11,force:4,inside:3,pullback:refined?50:21,base:refined?200:21,consolidation:refined?41:21,explosive:21,mvr:50,smr:20,bmr:refined?127:20,capitulation:refined?261:11};
- const unavailable=ids.filter(id=>bars.length<needs[id]||refined&&(['base','explosive'].includes(id)&&(avg(bars,20,'volume')===null||avg(bars.slice(0,-1),20,'volume')===null)||id==='mvr'&&avg(bars,50,'volume')===null));
+ const needs={engulfing:refined?11:3,pin:refined?11:3,sweep:11,force:4,inside:3,pullback:refined?153:21,base:refined?200:21,consolidation:refined?41:21,explosive:21,mvr:50,smr:20,bmr:refined?127:20,capitulation:refined?261:11,'inside-ready':53,flush:21,channel:55,swing:7,'impulse-ema':215,'impulse-macd':202,'base-ready':365};
+ const unavailable=ids.filter(id=>bars.length<needs[id]||refined&&(['base','explosive'].includes(id)&&(avg(bars,20,'volume')===null||avg(bars.slice(0,-1),20,'volume')===null)||id==='mvr'&&avg(bars,50,'volume')===null||refined&&id==='smr'&&avg(bars,60,'volume')===null));
+ const closes=bars.map(b=>b.close), emaByPeriod=new Map();
+ const em=n=>{if(!emaByPeriod.has(n))emaByPeriod.set(n,emaSeries(closes,n));return emaByPeriod.get(n);};
+ const impulse=ids.some(id=>id.startsWith('impulse-')&&!unavailable.includes(id));
+ const dif=impulse?em(12).map((v,i)=>v-em(26)[i]):[], signal=emaSeries(dif,9), hist=dif.map((v,i)=>v-signal[i]);
+ const emaCross=impulse?em(6).map((v,i)=>v-em(18)[i]):[];
+ const rawStoch=ids.includes('smr')?bars.map((_,i)=>oscillator(bars.slice(Math.max(0,i-4),i+1),5)):[];
+ const fullK=emaSeries(rawStoch,3), fullD=emaSeries(fullK,3);
+ const atr20=ids.some(id=>id==='flush'||id==='channel')?emaSeries(bars.map((b,i)=>i?Math.max(b.high-b.low,Math.abs(b.high-bars[i-1].close),Math.abs(b.low-bars[i-1].close)):null),20):[];
  for(let offset=0;offset<lookback&&bars.length-offset>=3;offset++){
   const seq=bars.slice(0,bars.length-offset), last=seq.at(-1), prev=seq.at(-2), prior=seq.slice(0,-1);
   const active=id=>ids.includes(id)&&!unavailable.includes(id)&&seq.length>=needs[id];
-  const add=(id,bull,level,reason,name)=>{const key=`${id}:${bull}`;if(!seen.has(key)){seen.add(key);const p=priceProfiles.find(p=>p.id===id);signals.push({profile:id,kind:p.family==='PAM'?'PAM':'Technical',name:name??p.name,direction:bull?'Bullish':'Bearish',level,date:last.date,reason});}};
+  const add=(id,bull,level,reason,name)=>{const key=`${id}:${bull}`;if(!seen.has(key)){seen.add(key);const p=priceProfiles.find(p=>p.id===id);signals.push({profile:id,kind:p.family==='PAM'?'PAM':'Technical',name:name??p.name,direction:bull?'Bullish':'Bearish',level,date:last.date,reason,...(phaseByProfile[id]?{phase:phaseByProfile[id]}:{})});}};
   const [lo,hi]=range(prior,20), span=last.high-last.low, bull=last.close>last.open, bear=last.close<last.open;
   const [support,resistance]=range(prior,10);
   if(active('engulfing')){
@@ -64,8 +90,8 @@ export function scanSetups(bars,{ids=priceProfiles.map(p=>p.id),mode='focused',l
    if((Math.min(last.open,last.close)-last.low)/span>=2/3&&(!refined||last.low<=support))add('pin',true,last.high,'Lower wick spans at least two thirds of the bar');
    if((last.high-Math.max(last.open,last.close))/span>=2/3&&(!refined||last.high>=resistance))add('pin',false,last.low,'Upper wick spans at least two thirds of the bar');
   }
-  if(active('sweep')||active('force')||active('inside')||active('pullback')){
-   const lookup={'False Top':'sweep','False Bottom':'sweep','Force Strike':'force','Inside Bar Break':'inside','Pullback':'pullback'};
+  if(active('sweep')||active('force')||active('inside')){
+   const lookup={'False Top':'sweep','False Bottom':'sweep','Force Strike':'force','Inside Bar Break':'inside'};
    for(const hit of priceScan(seq)){const id=lookup[hit.name];if(id&&active(id))add(id,hit.direction==='Bullish',hit.level,`Completed ${hit.name.toLowerCase()} price rule`,hit.name);}
   }
   if(!refined){
@@ -81,6 +107,63 @@ export function scanSetups(bars,{ids=priceProfiles.map(p=>p.id),mode='focused',l
    }
   }
   const s20=avg(seq,20), s50=avg(seq,50), s150=avg(seq,150), s200=avg(seq,200);
+  const index=seq.length-1, position=span>0?(last.close-last.low)/span:null;
+  if(active('pullback')&&s150!=null){
+   for(const long of [true,false]){
+    const sign=long?1:-1;
+    if(sign*(s50-s150)<=0||sign*(em(20)[index]-em(40)[index])<=0)continue;
+    for(const period of [50,100,150,200]){
+     const level=avg(seq,period);
+     if(level==null||sign*(last.close-level)<=0)continue;
+     if([0,1,2,3].some(i=>{const b=seq.at(-1-i), ma=avg(i?seq.slice(0,-i):seq,period);return ma!=null&&sign*(b[long?'low':'high']-ma)<0;})){
+      add('pullback',long,level,`SMA${period} touched in the last four sessions and ${long?'recaptured':'rejected'} on the close`);break;
+     }
+    }
+   }
+  }
+  if(active('base-ready')&&last.close>s50&&s50>s150&&s150>s200){
+   const [yearLow,yearHigh]=range(seq,365);
+   let rolling=avg(seq.slice(-304,-104),200);
+   const trend=[rolling];
+   for(let j=seq.length-104;j<seq.length;j++){rolling+=(closes[j]-closes[j-200])/200;trend.push(rolling);}
+   const up=slope(trend)>0;
+   if(up&&last.close>=1.3*yearLow&&last.close>=.75*yearHigh)add('base-ready',true,s50,'Above stacked SMA50/150/200, rising SMA200, and within the annual range thresholds');
+  }
+  if(active('swing')){
+   const window=seq.slice(-7), pivot=window[3], others=window.filter((_,j)=>j!==3);
+   if(others.every(b=>b.high<pivot.high)&&others.some(b=>b.low<pivot.low))add('swing',false,pivot.high,`Swing high on ${pivot.date}, confirmed after three completed bars`);
+   if(others.every(b=>b.low>pivot.low)&&others.some(b=>b.high>pivot.high))add('swing',true,pivot.low,`Swing low on ${pivot.date}, confirmed after three completed bars`);
+  }
+  for(const long of [true,false]){
+   const sign=long?1:-1, edge=long?'low':'high', other=long?'high':'low';
+   if((active('impulse-ema')||active('impulse-macd'))&&[18,50,100].every((n,j)=>sign*(em(n)[index]-em([50,100,200][j])[index])>0)&&sign*(last[other]-prev[other])<0){
+    if(active('impulse-ema')&&crossed(emaCross,index,2,long)&&crossed(hist,index,15,long))add('impulse-ema',long,em(18)[index],'6/18 EMA crossed within two bars; MACD histogram crossed within 15');
+    if(active('impulse-macd')&&crossed(hist,index,2,long))add('impulse-macd',long,em(18)[index],'MACD histogram crossed zero within two bars in an aligned EMA trend');
+   }
+   if(active('inside-ready')&&last.close>2&&prev.high>prev.low&&prev.high>last.high&&prev.low<last.low&&
+      (long?(prev.close-prev.low)/(prev.high-prev.low)>=2/3:(prev.close-prev.low)/(prev.high-prev.low)<=1/3)&&
+      seq.slice(-4).every((b,j)=>{const ma=avg(seq.slice(0,seq.length-3+j),50);return sign*(b.open-ma)>0&&sign*(b.close-ma)>0;})&&
+      seq.slice(-5,-2).filter(b=>sign*(b.open-prev.open)>0).length>=2){
+    add('inside-ready',long,prev[other],`Inside bar contained; watch the mother-bar ${long?'high':'low'}`);
+   }
+   if(position==null||last.close<=2||(long?position<2/3:position>1/3))continue;
+   const dailyAtr=atr20[index];
+   if(active('flush')&&dailyAtr>0){
+    for(let ago=0;ago<=5;ago++){
+     const end=seq.length-ago, pivot=seq[end-1], before=seq.slice(end-4,end-1), after=seq.slice(end), wide=seq.slice(end-6,end);
+     const flow=slope(seq.slice(end-7,end-1).map(b=>b.close));
+     if([...before,...after].every(b=>sign*(pivot[edge]-b[edge])<0)&&ext(wide,'high',Math.max)-ext(wide,'low',Math.min)>=4*dailyAtr&&(!refined||sign*flow<0)){
+      const dist=s200==null?null:Math.max(last.low-s200,s200-last.high,0);
+      add('flush',long,pivot[edge],`≥4 ATR flush and rejection; pivot ${pivot.date}${dist!=null&&dist<=dailyAtr*.25?' · near SMA200':''}`);break;
+     }
+    }
+   }
+   if(active('channel')&&dailyAtr>0&&sign*(s20-s50)>0&&sign*(last[other]-s50)>-.1*dailyAtr&&
+      [s20,s50].some(ma=>Math.abs(last[other]-ma)<dailyAtr)&&
+      seq.slice(-6).some((b,j)=>{const end=seq.length-5+j, buffer=.1*atr20[end-1];return [20,50].some(n=>{
+       const ma=avg(seq.slice(0,end),n);return b.low-buffer<ma&&ma<b.high+buffer;
+      });}))add('channel',long,s50,'Aligned SMA20/50, recent average contact and directional execution close');
+  }
   if(!refined&&active('pullback')&&s20){if(last.low<=s20&&bull)add('pullback',true,s20,'Bullish candle at SMA20','Pullback');if(last.high>=s20&&bear)add('pullback',false,s20,'Bearish candle at SMA20','Pullback');}
   if(['base','consolidation','explosive'].some(active)){
    const current=atr(prior,10), contraction=prior.length>=40&&current<atr(prior.slice(0,-10),20)*.85, volume=avg(prior,20,'volume');
@@ -99,12 +182,18 @@ export function scanSetups(bars,{ids=priceProfiles.map(p=>p.id),mode='focused',l
   }
   if(active('smr')||active('bmr')){
    const closes=seq.slice(-20).map(b=>b.close), sigma=Math.sqrt(mean(closes.map(v=>(v-s20)**2))), center=ema(seq.slice(-60).map(b=>b.close),20);
-   const stochs=[-2,-1,0].map(i=>oscillator(i?seq.slice(0,i):seq,5)), stoch=stochs.every(Number.isFinite)?mean(stochs):null;
    const [sixLo,sixHi]=range(prior,126);
    for(const long of [true,false]){
     const edge=(long?-2:2)*sigma, reaches=(v)=>long?last.low<=v:last.high>=v;
-    const extreme=stoch!==null&&(long?stoch<=20:stoch>=80);
-    if(active('smr')&&(refined?extreme&&reaches(center+edge)&&(long?bull:bear):extreme||reaches(center+edge)))add('smr',long,center+edge,refined?'EMA-centered band touch + stochastic extreme + reversal candle':'Stochastic extreme or EMA-centered band touch');
+    if(active('smr')){
+     const touch=[0,1,2].map(j=>{const i=index-j, w=closes.slice(Math.max(0,i-19),i+1);if(w.length<20)return null;
+      const m=mean(w), band=em(20)[i]+(long?-2:2)*Math.sqrt(mean(w.map(x=>(x-m)**2)));
+      return (long?bars[i].low<=band:bars[i].high>=band)?band:null;}).find(Number.isFinite);
+     const extreme=[0,1,2].some(j=>[fullK[index-j],fullD[index-j]].some(k=>k!=null&&(long?k<20:k>80)));
+     const aligned=fullK[index]!=null&&fullD[index]!=null&&(long?fullK[index]>fullD[index]:fullK[index]<fullD[index]);
+     if(refined?last.close>25&&avg(seq,60,'volume')>150000&&touch!=null&&extreme&&aligned:touch!=null||extreme)
+      add('smr',long,touch??center+edge,refined?'Recent EMA-centered band touch and stochastic extreme; %K leads %D directionally':'Recent EMA-centered band touch or stochastic extreme');
+    }
     const wick=long?Math.min(last.open,last.close)-last.low:last.high-Math.max(last.open,last.close);
     if(active('bmr')&&reaches(s20+edge)&&(!refined||span>0&&wick/span>=2/3&&(long?last.low<sixLo:last.high>sixHi)))add('bmr',long,s20+edge,refined?'Band pierce, 2/3 rejection wick and six-month extreme':'Standard Bollinger Band touched');
    }
@@ -156,7 +245,7 @@ export function selectScanResults(rows,{kind='price',profiles:ids=[],join='any',
   const liquidity=options?.near>0&&options.source!=='Simulated'&&!options.stale;
   const priceMatch=signals.length>0&&(join!=='all'||!ids.length||ids.every(id=>signals.some(h=>h.profile===id)));
   const context=price?.context, fund=row.fundamentals;
-  const broken=Boolean(benchmark&&price&&(context?.relative20==null||!context?.regime)||fundamentals&&(!fund||fund.error||fund.stale||fund.revenueGrowth==null)||row.error||price?.error||options?.error||price?.unavailable?.length||price?.stale||options?.stale);
+  const broken=Boolean(benchmark&&price&&(context?.relative20==null||!context?.regime)||fundamentals&&(!fund||fund.error||fund.stale||fund.revenueGrowth==null)||row.error||price?.error||options?.error||options?.coverage?.warning||price?.unavailable?.length||price?.stale||options?.stale);
   if(show==='issues')return broken;
   if(show==='all')return true;
   const stats=price?.indicators;

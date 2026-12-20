@@ -73,6 +73,15 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, 'disconnected'):
             await gateway.chain('SPY', a['expiry'], None, True)
 
+    async def test_narrow_chain_subscribes_only_visible_rows_and_reuses_them_when_widened(self):
+        ib = MockIB()
+        gateway = Gateway(ib, ['SPY'])
+        gateway.connected = True
+        narrow = await gateway.chain('SPY', None, None, True, width=9)
+        self.assertEqual((narrow['windowSize'], len(narrow['rows']), len(ib.streamed)), (9, 18, 19))
+        wide = await gateway.chain('SPY', narrow['expiry'], None, True, width=21)
+        self.assertEqual((len(wide['rows']), len(ib.streamed), ib.requests.count('OPT')), (42, 43, 1))
+
     async def test_strike_paging_stays_within_line_budget_and_releases_old_tickers(self):
         ib = MockIB()
         gateway = Gateway(ib, ['SPY'], max_lines=45)
@@ -142,6 +151,7 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 super().__init__()
                 self.release = asyncio.Event()
+                self.release_put = asyncio.Event()
                 self.bulk = 0
                 self.exact = []
 
@@ -156,6 +166,8 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
                     return results
                 if contract.strike:
                     self.exact.append((contract.strike, contract.right))
+                    if contract.right == 'P':
+                        await self.release_put.wait()
                     return [item for item in results if (item.contract.strike, item.contract.right) ==
                             (contract.strike, contract.right)]
                 self.bulk += 1
@@ -178,8 +190,9 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
             initial = await asyncio.wait_for(gateway.chain('SPY', None, None, True, progressive=True), 1)
             self.assertEqual(initial['spot'], 101)
             self.assertTrue(initial['partial'])
-            self.assertFalse(initial['rows'])
-            await asyncio.sleep(.61)
+            self.assertEqual([(r['right'], r['bid']) for r in initial['rows']], [('C', 1)])
+            self.assertLess(loop.time()-start, .6)
+            ib.release_put.set()
             partial = await asyncio.wait_for(gateway.chain('SPY', initial['expiry'], None, True, progressive=True), 1)
             self.assertTrue(partial['partial'])
             self.assertIsNone(partial['totalStrikes'])
@@ -189,6 +202,7 @@ class StreamingTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ib.bulk, 1)
             self.assertEqual(ib.exact, [(101, 'C'), (101, 'P')])
         finally:
+            ib.release_put.set()
             ib.release.set()
         complete = await gateway.chain('SPY', initial['expiry'], None, True)
         self.assertFalse(complete['partial'])

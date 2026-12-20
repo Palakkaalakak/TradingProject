@@ -60,7 +60,7 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
   return quote;
  }
  const demoCache=new Map();
- async function chain(env,symbol,expiry,{demo=false,focus=false,start,anchor,scan=false,progressive=false}={}){
+ async function chain(env,symbol,expiry,{demo=false,focus=false,start,anchor,width,scan=false,progressive=false}={}){
   if(demo){
    const key=`${symbol}/${expiry||''}`, prior=demoCache.get(key);
    if(prior&&now()-prior.time<60000)return {...prior.data,cache:'hit'};
@@ -68,14 +68,15 @@ export function marketClient({fetcher=(...args)=>fetch(...args),now=()=>Date.now
    if(demoCache.size>=64)demoCache.delete(demoCache.keys().next().value);
    demoCache.set(key,{time:now(),data});return {...data,cache:'miss',priced:data.rows.length};
   }
-  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),focus:Number(focus),scan:Number(scan),progressive:Number(progressive)});
+  const data=await get(env,'chain',{symbol,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),...(width!=null?{width}:{}),focus:Number(focus),scan:Number(scan),progressive:Number(progressive)});
   return {...data,priced:data.rows.filter(o=>mid(o)!==null).length};
  }
  return {chain,status,
   retry:env=>get(env,'retry',{},'POST'),
   async scanChain(env,symbol,expiry,demo){
    let result=await chain(env,symbol,expiry,{demo,scan:true});
-   for(let i=0;!demo&&i<6&&result.rows.filter(row=>row.delta!=null&&row.bid>0&&row.ask>=row.bid).length<4;i++){
+   const ready=result=>result.rows.filter(row=>row.delta!=null&&row.oi!=null&&row.bid>0&&row.ask>=row.bid).length>=4;
+   for(let i=0;!demo&&i<6&&!ready(result);i++){
     await pause(400);result=await chain(env,symbol,result.expiry,{start:result.start,scan:true});
    }
    if(!demo&&!(result.spot>0))throw Error('IB has not provided an underlying price.');

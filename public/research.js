@@ -84,17 +84,22 @@ export function priceScan(bars){
  return hits.filter((hit,i)=>hits.findIndex(h=>h.name===hit.name&&h.direction===hit.direction)===i);
 }
 export function optionScan(chain,at=Date.now()){
- const liquid=chain.rows.filter(o=>o.oi>=100&&o.bid>0&&o.ask>=o.bid&&(o.ask-o.bid)/((o.ask+o.bid)/2)<=.20);
+ const quoted=chain.rows.filter(o=>o.bid>0&&o.ask>=o.bid);
+ const oi=quoted.filter(o=>Number.isFinite(o.oi)), greeks=quoted.filter(o=>Number.isFinite(o.delta));
+ const coverage={sampled:chain.rows.length,quoted:quoted.length,openInterest:oi.length,delta:greeks.length,warning:chain.source==='Simulated'?null:
+  !quoted.length?'No two-sided quotes received for the sampled strikes.':!oi.length?'IB did not return open interest for the quoted sample.':
+  !greeks.length?'IB did not return delta; spread candidates could not be evaluated.':null};
+ const liquid=quoted.filter(o=>o.oi>=100&&(o.ask-o.bid)/((o.ask+o.bid)/2)<=.20);
  const near=liquid.filter(o=>Math.abs(o.strike-chain.spot)<=chain.spot*.10).length;
  const days=dte(chain.expiry,at), candidates=[];
- if(chain.stale||chain.source==='Simulated'||days<21||days>65)return {near,candidates,days};
+ if(chain.stale||chain.source==='Simulated'||days<21||days>65)return {near,candidates,days,coverage};
  const short=(right,target)=>liquid.filter(o=>o.right===right&&Number.isFinite(o.delta)&&Math.sign(o.delta)===(right==='C'?1:-1)&&Math.abs(o.delta)>=.10&&Math.abs(o.delta)<=.35&&(right==='C'?o.strike>chain.spot:o.strike<chain.spot)).sort((a,b)=>Math.abs(Math.abs(a.delta)-target)-Math.abs(Math.abs(b.delta)-target))[0];
  const put=short('P',.20),call=short('C',.20);
  const wing=(leg)=>leg&&liquid.filter(o=>o.right===leg.right&&o.strike!==leg.strike&&(leg.right==='C'?o.strike>leg.strike:o.strike<leg.strike)).sort((a,b)=>Math.abs(a.strike-leg.strike)-Math.abs(b.strike-leg.strike))[0];
  const lo=wing(put),hi=wing(call);
  if(put&&call&&lo&&hi){const credit=put.bid+call.bid-lo.ask-hi.ask;if(credit>0)candidates.push({name:'Iron Condor',credit,strikes:[lo.strike,put.strike,call.strike,hi.strike]});}
  if(put&&call&&hi){const credit=put.bid+call.bid-hi.ask;if(credit>=hi.strike-call.strike)candidates.push({name:'Jade Lizard',credit,strikes:[put.strike,call.strike,hi.strike]});}
- return {near,candidates,days};
+ return {near,candidates,days,coverage};
 }
 export function quoteComparison(trade,snapshot,{spread=true}={}){
  if(trade.symbol!==snapshot.symbol||trade.type!=='Options')return null;
@@ -109,4 +114,4 @@ export function quoteComparison(trade,snapshot,{spread=true}={}){
  const opening=trade.legs.reduce((sum,l)=>sum+l.qty*l.multiplier*l.premium,0);
  return (close-opening)*trade.qty-trade.fee;
 }
-export const scanStart=day=>new Date(Date.parse(day+'T00:00:00Z')-460*DAY).toISOString().slice(0,10);
+export const scanStart=day=>new Date(Date.parse(day+'T00:00:00Z')-570*DAY).toISOString().slice(0,10);

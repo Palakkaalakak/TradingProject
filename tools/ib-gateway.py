@@ -210,7 +210,7 @@ class Gateway:
     async def warm(self):
         async def warm_chain():
             try:
-                await self.chain('SPY', None, None, False)
+                await self.chain('SPY', None, None, False, width=9)
             except ValueError:
                 pass
         await asyncio.gather(self.quotes(self.watch), warm_chain())
@@ -331,24 +331,37 @@ class Gateway:
             if wait:
                 raise
             contracts = None
+        except ValueError:
+            if wait or not seed:
+                raise
+            contracts = None
         if contracts is not None:
             return contracts, None
         started = self.cache.started.get(key)
         age = clock.monotonic()-started if started is not None else 18
         partial = {}
-        if seed and age >= .6:
+        if seed:
             # Two exact lookups at most per expiry per minute. IB's union of
             # candidate strikes is only a hint; display only verified conIds.
-            async def prime():
-                async def side(right):
+            async def prime(right):
+                async def load_side():
                     try:
                         found = await asyncio.wait_for(lookup(query(seed, right)), 4)
                         return found.get(seed, {}).get(right)
                     except (RequestError, asyncio.TimeoutError, ConnectionError):
                         return None
-                pair = await asyncio.gather(*(side(right) for right in ('C', 'P')))
-                return {seed: {c.right: c for c in pair if c}} if any(pair) else {}
-            partial = await self.cache.get(('prime', *key[1:]), 60, prime, wait=False) or {}
+                return await self.cache.get(('prime', *key[1:], right), 60, load_side, wait=False)
+
+            for c in await asyncio.gather(*(prime(right) for right in ('C', 'P'))):
+                if c:
+                    partial.setdefault(c.strike, {})[c.right] = c
+            # Prefer the complete catalog if it finished during the exact lookups.
+            if key not in self.cache.jobs:
+                try:
+                    return await self.cache.get(key, 1800, load, wait=False), None
+                except ValueError:
+                    if not partial:
+                        raise
         stage = 'IB is still checking listed strikes' if age >= 6 else 'Loading listed IB strikes'
         return partial, stage
 
@@ -366,7 +379,7 @@ class Gateway:
                     observedAt=stamp, quoteTime=millis(t.lastTimestamp or t.delayedLastTimestamp) if t else None,
                     dataType=data_type, source=f'IBKR · {data_type}')
 
-    async def chain(self, symbol, expiry, start, focus, anchor=None, scan=False, progressive=False):
+    async def chain(self, symbol, expiry, start, focus, anchor=None, scan=False, progressive=False, width=21):
         if not self.connected:
             raise ValueError('IB is disconnected. Start IB Gateway or TWS with its socket API enabled.')
         generation = self.generation
@@ -417,7 +430,7 @@ class Gateway:
         underlying = self.subscribe(contract, '165', core=symbol if symbol in self.watch else False, background=not focus)
         quote = self.quote(symbol, details, underlying)
         strikes = sorted(contracts)
-        width = min(7 if scan else 21, max(1, (self.max_lines - len(self.watch) - 1) // 2))
+        width = min(7 if scan else width, max(1, (self.max_lines - len(self.watch) - 1) // 2))
         center = anchor or quote['spot']
         start, window = strike_window(strikes, center, start, width)
         # Subscribe ATM first; render in strike/right order independently of IB send order.
@@ -425,7 +438,8 @@ class Gateway:
             # Spread the scanner's small line budget across useful OTM levels, not
             # just the next six listed strikes on densely spaced chains (SPY, SPX ETFs).
             targets = (.88, .92, .96, 1, 1.04, 1.08, 1.12)
-            window = {min(strikes, key=lambda strike: abs(strike - center * ratio)) for ratio in targets}
+            window = {min(strikes, key=lambda strike: abs(strike - center * ratio))
+                      for ratio in sorted(targets, key=lambda ratio: abs(ratio - 1))[:width]}
         nearest = sorted(window, key=lambda strike: abs(strike - (center or strikes[len(strikes) // 2])))
         picked = [c for k in nearest for c in contracts[k].values()]
         if focus:
@@ -584,7 +598,8 @@ async def serve():
             elif route == 'chain':
                 data = await gateway.chain(symbol, expiry_day(q['expiry']) if 'expiry' in q else None,
                                            int(q['start']) if 'start' in q else None, q.get('focus') == '1',
-                                           float(q['anchor']) if 'anchor' in q else None, q.get('scan') == '1', q.get('progressive') == '1')
+                                           float(q['anchor']) if 'anchor' in q else None, q.get('scan') == '1', q.get('progressive') == '1',
+                                           9 if q.get('width') == '9' else 21)
             elif route == 'history':
                 data = await gateway.history(symbol, expiry_day(q['start']), expiry_day(q['end']))
             elif route == 'fundamentals':

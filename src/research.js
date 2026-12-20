@@ -75,8 +75,8 @@ export function installResearch(app,{query,json,ok,fail,uid,validSymbol,validDat
   return c.json({snapshot:{...metadata,...JSON.parse(details),rows:results.flatMap(r=>JSON.parse(r.rows))}});
  });
  app.post('/api/work/snapshots',async c=>{
-  const b=await json(c);ok(validSymbol(b.symbol)&&validDate(b.expiry)&&['auto','demo'].includes(b.mode)&&(b.start==null||Number.isInteger(b.start)&&b.start>=0&&b.start<=99999),'Choose a symbol, expiration and feed.');
-  let chain;try{chain=await market.chain(c.env,b.symbol,b.expiry,{demo:b.mode==='demo',start:b.start});}catch(error){throw fail(error.message,503);}
+  const b=await json(c);ok(validSymbol(b.symbol)&&validDate(b.expiry)&&['auto','demo'].includes(b.mode)&&(b.start==null||Number.isInteger(b.start)&&b.start>=0&&b.start<=99999)&&(b.width==null||[9,21].includes(b.width)),'Choose a symbol, expiration and feed.');
+  let chain;try{chain=await market.chain(c.env,b.symbol,b.expiry,{demo:b.mode==='demo',start:b.start,width:b.width});}catch(error){throw fail(error.message,503);}
   return c.json(await archive(c,chain),201);
  });
  // Share benchmark history across a paced batch without issuing one brokerage call per ticker.

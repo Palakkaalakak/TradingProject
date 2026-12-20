@@ -1,7 +1,7 @@
 import {workspaceUI} from './workspace.js';
 import {isSymbol,sourceLink} from './setups.js';
 import {entries as libraryEntries} from './research.js';
-import {accents,presets,profile,pnl,createSpread,money,mid,dte,sizeTrade,stockSizing,DAY,entryDimensions,entryGroups} from './engine.js';
+import {accents,presets,profile,pnl,createSpread,money,mid,dte,sizeTrade,stockSizing,tradeExpectancy,DAY,entryDimensions,entryGroups} from './engine.js';
 const $=(s,r=document)=>r.querySelector(s);
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
 const paths={logo:'<path d="M4 5h4l4 8 4-8h4l-8 15z" fill="currentColor" stroke="none"/>',grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',layers:'<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',book:'<rect x="5" y="3" width="15" height="18" rx="2"/><path d="M9 3v18m3-13h5m-5 4h5"/>',chart:'<path d="M4 3v17h17M8 15l4-5 4 2 5-6"/>',bolt:'<path d="m13 2-9 12h7l-1 8 10-12h-7z"/>',settings:'<circle cx="12" cy="12" r="3"/><path d="m10 2 4 0 1 3 2 1 3-1 2 4-2 2v2l2 2-2 4-3-1-2 1-1 3h-4l-1-3-2-1-3 1-2-4 2-2v-2L2 9l2-4 3 1 2-1z"/>',plus:'<path d="M12 5v14M5 12h14"/>',search:'<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',arrow:'<path d="M5 12h14m-6-6 6 6-6 6"/>',trend:'<path d="m3 17 6-6 4 3 7-8m-5 0h5v5"/>',target:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',wallet:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M17 10h4v5h-4a2.5 2.5 0 0 1 0-5z"/>',clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',chevron:'<path d="m9 6 6 6-6 6"/>',close:'<path d="m6 6 12 12M18 6 6 18"/>',shield:'<path d="M12 22s8-3 8-10V5l-8-3-8 3v7c0 7 8 10 8 10z"/>',menu:'<path d="M4 6h16M4 12h16M4 18h16"/>'};
@@ -14,10 +14,10 @@ let workspaceReady=false, sessionToken=null;
 // The localhost launcher hands setup authorization to this document, never to browser storage.
 let localSetupKey=location.hostname==='127.0.0.1'?/^#local-setup=([a-f0-9]{64})$/.exec(location.hash)?.[1]:undefined;
 if(localSetupKey)history.replaceState(history.state,'',location.pathname+location.search);
-let chainJob=0, buildJob=0, toastTimer, activeChainKey=null, nextChainPoll=0;
-function chainData(symbol,expiry,{start,anchor,background=false}={}){
- const params=new URLSearchParams({symbol,mode:state.mode,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),...(background?{background:'1'}:{})});
- return api(`chain?${params}`);
+let chainJob=0, buildJob=0, toastTimer, activeChainKey=null, nextChainPoll=0, chainFailures=0, chainRequest;
+function chainData(symbol,expiry,{start,anchor,background=false,signal}={}){
+ const params=new URLSearchParams({symbol,mode:state.mode,width:background||state.chainRange!==4?21:9,...(expiry?{expiry}:{}),...(start!=null?{start}:{}),...(anchor!=null?{anchor}:{}),...(background?{background:'1'}:{})});
+ return api(`chain?${params}`,'GET',undefined,AbortSignal.any([AbortSignal.timeout(6500),...(signal?[signal]:[])]));
 }
 const change=n=>n==null?'—':`${n>=0?'+':''}${n.toFixed(2)}%`;
 const tone=n=>n>=0?'positive':'negative';
@@ -29,9 +29,9 @@ const empty=(title,copy,action='')=>`<div class="empty"><span class="icon-tile">
 const signedValue=t=>t.legs.reduce((sum,l)=>sum+l.qty*l.multiplier*l.premium,0);
 const profit=t=>t.exit?(t.exit.value-signedValue(t))*t.qty-t.fee-t.exit.fee:null;
 function toast(msg){const el=$('#toast');el.textContent=msg;el.classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.classList.remove('visible'),4800);}
-async function api(path,method='GET',data){
+async function api(path,method='GET',data,signal=AbortSignal.timeout(45000)){
  const token=sessionToken;
- const res=await fetch('/api/'+path,{method,cache:'no-store',credentials:'omit',signal:AbortSignal.timeout(45000),headers:{...(token?{authorization:`Bearer ${token}`}:{}),...(data?{'content-type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});
+ const res=await fetch('/api/'+path,{method,cache:'no-store',credentials:'omit',signal,headers:{...(token?{authorization:`Bearer ${token}`}:{}),...(data?{'content-type':'application/json'}:{})},body:data?JSON.stringify(data):undefined});
  const obj=await res.json();
  if(res.headers.get('X-Verdant-Sync')==='pending')toast('Saved on this PC. GitHub sync is pending.');
  if(token!==sessionToken)throw Error('Workspace changed.');
@@ -142,7 +142,7 @@ async function refreshWork(){const [t,p,a,lists,admin]=await Promise.all([api('w
 function switchWorkspace(token){
  workspaceReady=false;sessionToken=token;setFocus('');
  $('#dialog').close();$('#dialog').replaceChildren();$('#toast').classList.remove('visible');
- chainJob++;buildJob++;activeChainKey=null;
+ chainJob++;buildJob++;activeChainKey=null;chainRequest?.abort();quoteRequest?.abort();quoteRequest=null;nextChainPoll=chainFailures=0;
  for(const key of Object.keys(state))delete state[key];
  Object.assign(state,initialState());
  return openWorkspace();
@@ -200,7 +200,7 @@ function guided(){
  const rule=(label,anchor)=>`<a class="btn quiet" target="_blank" rel="noopener noreferrer" href="${sourceLink('STOCK_TRADING',anchor)}">${label}</a>`;
  const steps=[
   ['Set up your workstation',`${esc(ibFeedText())} Current feed: ${state.mode==='demo'?'simulation':'Interactive Brokers'}. Connect Gateway/TWS for scanner history, or use uploaded bars to practice. Optionally refresh VMI fundamentals before a growth screen.`,link('Open Settings','settings')+btn('Retry IB connection','guide-retry','outline')],
-  ['Set risk and review market direction',`Planning equity ${money(state.settings.equity)} · Risk ${state.settings.risk}% per trade · Allocation cap ${state.settings.allocation}%. Review open positions and correlated exposure, then check SPY trend, sector strength and scheduled events before choosing long, short or no trade.`,link('Set sizing defaults','settings')+link('Review positions','stocks')+rule('Course: market analysis','market-analysis')],
+  ['Set risk and review market direction',`Planning equity ${money(state.settings.equity)} · Risk ${state.settings.risk}% per trade · Allocation cap ${state.settings.allocation}%. Review open positions and correlated exposure, then check SPY trend, sector strength and scheduled events before choosing long, short or no trade.`,link('Set sizing defaults','settings')+btn('Trade expectancy','expectancy','outline')+link('Review positions','stocks')+rule('Course: market analysis','market-analysis')],
   ['Scan for candidates','Start with a focused preset or watchlist. Split bullish and bearish leads, inspect the trigger date and chart, and discard stale or unconfirmed setups. '+(scan?`${scan.results.length}/${scan.list.length} symbols checked in this tab.`:'No scan run in this tab yet.'),btn('Prepare daily momentum scan','scan-daily','primary')+link('Open scanner or results','scanner')],
   ['Review, size and record a paper trade','Verify the quote, news and entry trigger. Set the invalidation stop and a realistic target; review size, estimated fees and risk. Use the scanner’s Paper ticket to carry evidence, or use the Stock Desk. If nothing qualifies, skip the trade.',link('Review scan results','scanner')+link('Stock Desk','stocks')+link('Options Lab','options')+rule('Course: position sizing','position-sizing')],
   ['Manage and review',`${today.length} paper trade${today.length===1?'':'s'} logged today (New York time). Reassess thesis and stop, record any exit in the journal, and note what worked or why you stayed flat. Ticket stops and targets are notes; use a separate replay plan to simulate a bracket over completed bars.`,link('Open journal','journal')+link('Review replay plans','plans')],
@@ -212,6 +212,12 @@ function guided(){
  <ol>${steps.map(([title],i)=>`<li ${i===guide.step?'aria-current="step"':''}>${esc(title)}${i<guide.step?' · reviewed':''}</li>`).join('')}</ol>
  <div class="tool-row">${step?.[2]??link('Open journal','journal')}</div><div class="tool-row">${guide.step?btn('Back','guide-step','outline',`data-step="${guide.step-1}"`):''}
  ${step?btn(guide.step===3?'Trade reviewed / stay flat':guide.step===4?'Finish session':'Mark reviewed & continue','guide-step','primary',`data-step="${guide.step+1}"`):btn('Restart checklist','guide-step','outline','data-step="0"')}</div></div></section>`;
+}
+function expectancyDialog(){
+ const input=(key,label,value,min,max)=>field(key,label,value,'number',`required min="${min}" max="${max}"`);
+ dialog('Trade expectancy','Stress-test your assumptions in R (one planned unit of risk). This is not a backtest or a forecast.',
+  `<div class="form-grid">${input('winRate','Win rate (%)',50,0,100)}${input('winR','Average win (R)',1.5,.01,100)}${input('lossR','Average loss (R)',1,.01,100)}${input('costR','Round-trip cost (R)',.05,0,100)}${input('risk','Equity risk per R (%)',state.settings.risk,.01,100)}${input('losses','Consecutive losses',5,1,100)}</div><p id="expectancy-output" role="status"></p>${submit('Calculate')}`,
+  (b,form)=>{const result=tradeExpectancy(Object.fromEntries(Object.entries(b).map(([k,v])=>[k,+v])));$('#expectancy-output',form).textContent=`Net expectancy ${result.expectedR.toFixed(2)} R per trade · Break-even win rate ${result.breakEven.toFixed(1)}% · ${result.drawdown.toFixed(1)}% compounded drawdown after ${b.losses} losses.`;});
 }
 function optionsView(){return `${heading('STRATEGY TOOLKIT','Options Lab','Explore option chains, build multi-leg strategies, and stress-test their payoff.',newTrade())}<div class="workbench"><div id="chain-card"></div><div id="payoff-card"></div></div>`;}
 function render(){
@@ -276,8 +282,10 @@ function patchChain(prior){
 }
 async function loadChain(raw,expiry,start=null){
  const symbol=raw.trim().toUpperCase();if(!/^[A-Z][A-Z0-9.-]{0,9}$/.test(symbol)){toast('Enter a valid ticker symbol.');return;}
- const key=`${symbol}/${expiry||''}/${start}/${state.mode}`;if(activeChainKey===key)return;
+ const key=`${symbol}/${expiry||''}/${start}/${state.mode}/${state.chainRange}`;if(activeChainKey===key)return;
  activeChainKey=key;const job=++chainJob;buildJob++;
+ chainRequest?.abort();quoteRequest?.abort();quoteRequest=null;nextChainPoll=chainFailures=0;
+ const request=chainRequest=new AbortController();
  if(state.chain?.symbol!==symbol||(expiry&&state.chain?.expiry!==expiry)){
   state.chain=null;if(state.symbol!==symbol||state.strategy!=='Custom Legs')state.legs=[];
  }
@@ -285,9 +293,9 @@ async function loadChain(raw,expiry,start=null){
  if(!state.ib.connected)refreshIB();
  const prior=state.chain;
  try{
-  const c=await chainData(symbol,expiry,{start});if(job!==chainJob)return;
+  const c=await chainData(symbol,expiry,{start,signal:request.signal});if(job!==chainJob)return;
   state.chain=c;state.selectedExpiry=c.expiry;
- }catch(e){if(job===chainJob){state.chainError=e.message;if(state.chain)state.chain={...state.chain,stale:true};}}
+ }catch(e){if(job===chainJob){state.chainError=e.name==='TimeoutError'?'The option request timed out. Retrying automatically.':e.message;if(state.chain)state.chain={...state.chain,stale:true};}}
  finally{if(job===chainJob){activeChainKey=null;state.loading=false;patchChain(prior);const payoff=$('#payoff-card');if(payoff)payoff.innerHTML=payoffView();}}
  if(job===chainJob)maybeBuild();
 }
@@ -332,13 +340,13 @@ async function refreshQuotes(){
  if(!workspaceReady||document.hidden||!chainVisible()||state.loading||state.mode!=='auto'||!state.ib.connected||quoteRequest)return;
  if(Date.now()<nextChainPoll)return;
  const job=chainJob, prior=state.chain, symbol=state.symbol, expiry=state.selectedExpiry;
- const request=quoteRequest={};
+ const request=quoteRequest=new AbortController();
  try{
-  const c=await chainData(symbol,expiry,{start:state.chainPage});if(chainJob!==job||!workspaceReady)return;
+  const c=await chainData(symbol,expiry,{start:state.chainPage,signal:request.signal});if(chainJob!==job||!workspaceReady)return;
   if(!state.ib.connected)return;
-  state.chain={...c,autoBuilt:prior?.autoBuilt&&prior.expiry===c.expiry};state.selectedExpiry=c.expiry;state.chainError='';patchChain(prior);maybeBuild();
- }catch(e){if(chainJob===job&&workspaceReady){state.chainError=e.message;if(prior)state.chain={...prior,stale:true};if(e.message==='Expiration unavailable from IB.'){state.selectedExpiry=null;state.chainPage=null;}patchChain(prior);}}
- finally{if(quoteRequest===request){quoteRequest=null;nextChainPoll=Date.now()+(state.chain?.partial?230:700);}}
+  chainFailures=0;state.chain={...c,autoBuilt:prior?.autoBuilt&&prior.expiry===c.expiry};state.selectedExpiry=c.expiry;state.chainError='';patchChain(prior);maybeBuild();
+ }catch(e){if(chainJob===job&&workspaceReady){chainFailures++;state.chainError=e.name==='TimeoutError'?'The option request timed out. Retrying automatically.':e.message;if(prior)state.chain={...prior,stale:true};if(e.message==='Expiration unavailable from IB.'){state.selectedExpiry=null;state.chainPage=null;}patchChain(prior);}}
+ finally{if(quoteRequest===request){quoteRequest=null;nextChainPoll=Date.now()+(chainFailures?Math.min(6000,700*2**Math.min(chainFailures,4)):state.chain?.partial?230:700);}}
 }
 async function buildSpread(overrides={}){
  const c=state.chain;if(!c?.spot||c.stale||c.partial)throw Error('Wait for IB to list the chain and send prices.');
@@ -346,7 +354,9 @@ async function buildSpread(overrides={}){
  const job=++buildJob, target=overrides.target??state.settings.target??c.spot, width=overrides.width??state.settings.width;
  const date2=presets[name].some(x=>x.endsWith(':1:1'))?(overrides.back||c.dates[c.dates.indexOf(c.expiry)+1]):null;
  if(presets[name].some(x=>x.endsWith(':1:1'))&&!date2)throw Error('Select an earlier front expiration.');
- const remote=c.source!=='Simulated', offPage=target<(c.rows[0]?.strike??Infinity)||target>(c.rows.at(-1)?.strike??0);
+ const remote=c.source!=='Simulated';
+ const targets=presets[name].map(code=>{const [right,offset]=code.split(':');return right==='S'?target:target+(+offset)*width;});
+ const offPage=Math.min(...targets)<(c.rows[0]?.strike??Infinity)||Math.max(...targets)>(c.rows.at(-1)?.strike??0);
  const get=expiry=>chainData(c.symbol,expiry,{anchor:target,background:true});
  let chains=await Promise.all([remote&&offPage?get(c.expiry):c,...(date2?[get(date2)]:[])]);
  for(let i=0;i<18&&remote&&(offPage||date2);i++){
@@ -452,10 +462,11 @@ const workspace=workspaceUI({state,$,esc,btn,field,panel,heading,dialog,submit,a
 const actions={...workspace.actions,'fund-sync':()=>refreshFundSync(true),'stock-quote':()=>refreshStock(),'stock-plan':()=>planDialog(stockSymbol()),
  'stock-trade':()=>tradeDialog(false,null,{...state.stockQuote,symbol:stockSymbol()}),'stock-fundamentals':()=>fundamentalsDialog(stockSymbol()),
  'guide-step':e=>{state.guide.step=+e.dataset.step;render();$('#main h1')?.setAttribute('tabindex','-1');$('#main h1')?.focus();},
+ 'expectancy':expectancyDialog,
  'guide-retry':async()=>{if(!state.ib.connected){const token=sessionToken;const ib=await api('market/retry','POST',{});if(token===sessionToken)applyIB(ib);}if(state.view==='guided')render();},'focus-tab':()=>setFocus(state.focus==='tab'?'':'tab'),'focus-graph':()=>{setFocus('payoff');$('.chart-wrap .focus-exit')?.focus();},'focus-analytics':()=>{setFocus('analytics');$('.history-curve .focus-exit')?.focus();},'exit-focus':()=>setFocus(''),menu:e=>e.setAttribute('aria-expanded',String($('#sidebar').classList.toggle('mobile-open'))),signin:()=>gate('signin'),register:()=>gate('register'),'owner-setup':()=>gate('setup'),'github-join':joinGithub,'github-sync':syncGithub,'github-connect':githubConnectionDialog,'retry-session':openWorkspace,dismiss:()=>$('#dialog').close(),logout:async()=>{try{await api('auth/logout','POST',{});}finally{sessionToken=null;workspaceReady=false;gate('loading');location.reload();}},retry:retryMarket,fundamentals:()=>fundamentalsDialog(),'strike-page':e=>loadChain(state.symbol,state.selectedExpiry,+e.dataset.start),symbol:e=>{route('options');loadChain(e.dataset.symbol);},build:buildDialog,clear:()=>{buildJob++;state.legs=[];state.strategy='Custom Legs';renderWorkbench();},'edit-legs':editLegs,leg:e=>{const o=state.chain?.rows.find(l=>l.id===e.dataset.id);if(!o||state.chain?.stale||mid(o)===null){toast('This contract has no usable premium.');return;}if(state.legs.length>=12&&!state.legs.some(l=>l.id===o.id)){toast('You can add up to 12 legs.');return;}state.legs=state.legs.some(l=>l.id===o.id)?state.legs.filter(l=>l.id!==o.id):[...state.legs,{...o,qty:1,premium:mid(o)}];state.strategy='Custom Legs';renderWorkbench();},trade:()=>tradeDialog(),'spread-trade':()=>tradeDialog(true),inspect:e=>inspectTrade(e.dataset.id),exit:e=>closeTrade(e.dataset.id),plan:()=>planDialog(state.symbol,new Date(Date.now()-7*DAY).toISOString().slice(0,10)),'run-plan':e=>runPlan(e.dataset.id),export:exportTrades};
 document.addEventListener('click',async e=>{const target=e.target.closest('[data-action]');if(!target||target.disabled)return;try{await actions[target.dataset.action]?.(target);}catch(err){toast(err.message);}});
 document.addEventListener('submit',async e=>{const f=e.target;if(!['symbol-search','stock-search','chain-search','settings-form','scan-form','snapshot-form'].includes(f.id))return;e.preventDefault();const b=Object.fromEntries(new FormData(f));try{if(f.id==='stock-search'||f.id==='symbol-search'&&state.view!=='options')openStock(b.symbol);else if(f.id==='scan-form')await workspace.runScan();else if(f.id==='snapshot-form')await workspace.loadSnapshots(b.symbol.trim().toUpperCase());else if(f.id==='settings-form'){await saveSettings({equity:+b.equity,risk:+b.risk,allocation:+b.allocation,width:+b.width,fee:+b.fee,target:b.target?+b.target:null,accent:b.accent,autoCapture:!!b.autoCapture});toast('Preferences saved.');}else{if(f.id==='symbol-search')route('options');await loadChain(b.symbol);}}catch(err){toast(err.message);}});
-document.addEventListener('change',async e=>{const t=e.target;try{workspace.scanChange(t);switch(t.id){case'guide-family':workspace.filterGuides();break;case'portfolio-filter':state.portfolioFilter=t.value;render();$('#portfolio-filter')?.focus();break;case'expiry':await loadChain(state.symbol,t.value);break;case'strike-range':state.chainRange=+t.value;if(state.chainPage!=null&&state.chainRange!==9999)await loadChain(state.symbol,state.selectedExpiry);else setupWorkbench();$('#strike-range')?.focus();break;case'strategy':state.strategy=t.value;if(state.strategy!=='Custom Legs')await buildSpread();else buildJob++;break;case'range':case'days':case'iv':case'show-model':state.scenario= {range:+$('#range').value,days:Math.min(365,Math.max(0,+$('#days').value)),iv:Math.min(200,Math.max(-95,+$('#iv').value)),show:$('#show-model').checked};$('#graph').innerHTML=chart();break;case'group':state.group=t.value;render();$('#group')?.focus();break;case'analytics-since':state.analyticsSince=t.value;render();break;case'analytics-until':state.analyticsUntil=t.value;render();break;case'status-filter':state.status=t.value;$('#journal-rows').innerHTML=journalRows();break;case'since':state.since=t.value;$('#journal-rows').innerHTML=journalRows();break;case'until':state.until=t.value;$('#journal-rows').innerHTML=journalRows();break;case'feed':state.mode=t.value;state.stockQuote=null;state.chain=null;state.legs=[];state.selectedExpiry=null;state.chainPage=null;chainJob++;buildJob++;activeChainKey=null;refreshIB();if(chainVisible())await loadChain(state.symbol);break;}}catch(err){if(t.id==='strategy'){state.legs=[];renderWorkbench();}toast(err.message);}});
+document.addEventListener('change',async e=>{const t=e.target;try{workspace.scanChange(t);switch(t.id){case'guide-family':workspace.filterGuides();break;case'portfolio-filter':state.portfolioFilter=t.value;render();$('#portfolio-filter')?.focus();break;case'expiry':await loadChain(state.symbol,t.value);break;case'strike-range':state.chainRange=+t.value;await loadChain(state.symbol,state.selectedExpiry);$('#strike-range')?.focus();break;case'strategy':state.strategy=t.value;if(state.strategy!=='Custom Legs')await buildSpread();else buildJob++;break;case'range':case'days':case'iv':case'show-model':state.scenario= {range:+$('#range').value,days:Math.min(365,Math.max(0,+$('#days').value)),iv:Math.min(200,Math.max(-95,+$('#iv').value)),show:$('#show-model').checked};$('#graph').innerHTML=chart();break;case'group':state.group=t.value;render();$('#group')?.focus();break;case'analytics-since':state.analyticsSince=t.value;render();break;case'analytics-until':state.analyticsUntil=t.value;render();break;case'status-filter':state.status=t.value;$('#journal-rows').innerHTML=journalRows();break;case'since':state.since=t.value;$('#journal-rows').innerHTML=journalRows();break;case'until':state.until=t.value;$('#journal-rows').innerHTML=journalRows();break;case'feed':state.mode=t.value;state.stockQuote=null;state.chain=null;state.legs=[];state.selectedExpiry=null;state.chainPage=null;chainJob++;buildJob++;activeChainKey=null;chainRequest?.abort();quoteRequest?.abort();quoteRequest=null;nextChainPoll=chainFailures=0;refreshIB();if(chainVisible())await loadChain(state.symbol);break;}}catch(err){if(t.id==='strategy'){state.legs=[];renderWorkbench();}toast(err.message);}});
 document.addEventListener('input',e=>{if(e.target.id==='guide-filter')workspace.filterGuides();if(e.target.id==='journal-filter'){state.filter=e.target.value;$('#journal-rows').innerHTML=journalRows();}});
 document.addEventListener('pointermove',e=>{const v=e.target.closest('[data-chart]');if(!v)return;const box=v.getBoundingClientRect(), lo=+v.dataset.lo,hi=+v.dataset.hi,x=lo+(hi-lo)*Math.max(0,Math.min(1,(e.clientX-box.left)/box.width));const el=$('.chart-readout');if(el){el.textContent=`Spot ${money(x)} · Model ${money(pnl(state.legs,x,state.scenario.days,state.scenario.iv/100))}`;}});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.focus&&!$('#dialog').open){setFocus('');return;}if(e.key==='Escape'&&$('#sidebar')?.classList.contains('mobile-open')){$('.mobile-menu').click();$('.mobile-menu').focus();}

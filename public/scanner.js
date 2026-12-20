@@ -3,6 +3,8 @@ import {profiles,priceProfiles,parseSymbols,isSymbol,MAX_SYMBOLS,MAX_OPTION_SYMB
 
 const defaults={universe:'manual',symbols:'SPY, QQQ',kind:'price',filter:'focused',profiles:[],join:'any',direction:'any',lookback:1,sector:'',minPrice:'',minVolume:'',minDollar:'',minRvol:'',minRelative:'',maxHighDistance:'',regime:'',minGrowth:'',benchmark:'',fundamentals:'',marketOnly:'',expiry:'',bars:''};
 const presets={
+ preparation:{profiles:['base-ready','pullback','impulse-ema','impulse-macd'],minVolume:150000},
+ pam:{profiles:['inside-ready','flush','channel','swing'],minVolume:100000,lookback:3},
  momentum:{profiles:['base','consolidation','explosive'],direction:'Bullish',minPrice:10,minVolume:200000,minRelative:0,benchmark:'1',maxHighDistance:15},
  reversal:{profiles:['sweep','force','engulfing','pin','smr','capitulation'],minVolume:200000,lookback:3,benchmark:'1'},
  rotation:{profiles:['mvr'],direction:'Bullish',minVolume:200000,minRelative:0,benchmark:'1',fundamentals:'1',minGrowth:0},
@@ -28,7 +30,7 @@ export function scannerUI({state,$,esc,btn,field,panel,heading,api,render,route,
   return `<fieldset ${state.scanning?'disabled':''}><div class="scan-grid inset">
    ${select('universe','Universe',[['manual','Manual ticker list'],['sp500','S&P 500 constituents'],...listChoices()],b.universe)}
    ${select('kind','Data to screen',sp?[['price','Daily price & volume']]:[['price','Daily price & volume'],['both','Price and option chains'],['options','Option chains only']],kind)}
-   ${kind!=='options'?select('preset','Course preset',[['','Custom / choose preset'],['momentum','Market Snapper · momentum'],['reversal','PAM & stock · reversals'],['rotation','MVR · momentum + revenue shortlist']], ''):''}
+   ${kind!=='options'?select('preset','Course preset',[['','Custom / choose preset'],['momentum','Market Snapper · momentum'],['preparation','Trend template & impulse pullbacks'],['pam','PAM · watch levels & confirmed pivots'],['reversal','PAM & stock · reversals'],['rotation','MVR · momentum + revenue shortlist']], ''):''}
    ${kind!=='options'?select('filter','Detection mode',[['focused','Focused · custom rules'],['broad','Broad · standard indicators & prefilters']],b.filter):''}
    ${b.universe==='manual'?field('symbols','Tickers',b.symbols,'text',`required maxlength="${MAX_SYMBOLS*11}" placeholder="AAPL, MSFT, SPY"`):''}
    ${kind!=='price'?field('expiry','Chain expiration (optional)',b.expiry,'date'):''}
@@ -108,11 +110,11 @@ export function scannerUI({state,$,esc,btn,field,panel,heading,api,render,route,
    ${p?.error?`<p class="scan-warning">Price: ${esc(p.error)}</p>`:p?`<p class="scan-muted">${esc(p.source)} · ${esc(p.asOf)}${p.stale?' · stale history':''}</p><div class="scan-tags"><span>Close ${money(i.close)}</span><span>Avg vol ${i.adv20==null?'—':Math.round(i.adv20).toLocaleString()}</span><span>ATR14 ${money(i.atr14)}</span></div>
    <p class="scan-muted">20-session return ${pct(ctx?.ret20)} · vs. SPY ${pct(ctx?.relative20)} · SPY regime ${esc(ctx?.regime??'—')} · below 252-day high ${pct(ctx?.highDistance252)}</p>
    ${benchmark&&ctx?.relative20==null?'<p class="scan-warning">Aligned benchmark history unavailable.</p>':''}
-   ${hits.map(({h,index})=>`<div class="scan-hit"><b>${esc(h.name)} · ${esc(h.direction)}</b><span>${esc(h.reason)} · ${money(h.level)} · ${esc(h.date)}</span><div class="tool-row">${p.stale?'':btn('Paper ticket','scan-ticket','quiet',`data-id="${esc(r.symbol)}:${index}"`)}<a class="btn quiet" href="${esc(priceProfiles.find(p=>p.id===h.profile)?.url??'#library')}" target="_blank" rel="noopener noreferrer">Course rule</a></div></div>`).join('')||'<p>No matching price rules for this direction.</p>'}
+   ${hits.map(({h,index})=>`<div class="scan-hit"><b>${esc(h.name)} · ${esc(h.direction)}${h.phase?' · '+esc(h.phase):''}</b><span>${esc(h.reason)} · ${money(h.level)} · ${esc(h.date)}</span><div class="tool-row">${p.stale||h.phase?'':btn('Paper ticket','scan-ticket','quiet',`data-id="${esc(r.symbol)}:${index}"`)}<a class="btn quiet" href="${esc(priceProfiles.find(p=>p.id===h.profile)?.url??'#library')}" target="_blank" rel="noopener noreferrer">Course rule</a></div></div>`).join('')||'<p>No matching price rules for this direction.</p>'}
    ${p.unavailable.length?`<p class="scan-warning">Insufficient history or volume: ${esc(p.unavailable.map(id=>priceProfiles.find(x=>x.id===id)?.name).join(', '))}</p>`:''}
    <details class="scan-details"><summary>Price chart and indicators</summary>${chart(bars)}<p class="scan-muted">SMA50 ${money(i.sma50)} · SMA200 ${money(i.sma200)} · volume vs. prior 20-day average ${i.rvol==null?'—':i.rvol.toFixed(2)+'×'}</p></details>`:''}
    ${fundamentals?`<p class="${f?.stale||f?.revenueGrowth==null?'scan-warning':'scan-muted'}">VMI revenue growth ${pct(f?.revenueGrowth)}${f?.fiscalEnd?' · FY '+esc(f.fiscalEnd):''}${f?.stale?' · stale cache':''}${f?.error?' · '+esc(f.error):''}</p>`:''}
-   ${o?.error?`<p class="scan-warning">Options: ${esc(o.error)}</p>`:canOpen?`<p class="scan-muted">${esc(o.source)}${o.stale?' · Stale':''} · ${esc(o.expiry)} · ${o.near} liquid contracts near spot · observed ${esc(o.asOf)}</p>${o.candidates.map(c=>`<p><b>${esc(c.name)}</b> · strikes ${c.strikes.map(money).join(' / ')} · conservative credit ${money(c.credit*100)} per spread</p>`).join('')||'<p>No spread candidate from the available quotes and delta.</p>'}`:''}</article>`;
+   ${o?.error?`<p class="scan-warning">Options: ${esc(o.error)}</p>`:canOpen?`<p class="scan-muted">${esc(o.source)}${o.stale?' · Stale':''} · ${esc(o.expiry)} · ${o.near} liquid contracts near spot · observed ${esc(o.asOf)}</p>${o.coverage?.warning?`<p class="scan-warning">${esc(o.coverage.warning)}</p>`:''}${o.candidates.map(c=>`<p><b>${esc(c.name)}</b> · strikes ${c.strikes.map(money).join(' / ')} · conservative credit ${money(c.credit*100)} per spread</p>`).join('')||'<p>No spread candidate from the available quotes and delta.</p>'}`:''}</article>`;
  }
  function resultView(){
   const s=state.scanSession;if(!s)return '<p class="scan-muted">After running, you can inspect the charts, retry failed symbols, export evidence, or save the matching tickers.</p>';
@@ -213,7 +215,7 @@ export function scannerUI({state,$,esc,btn,field,panel,heading,api,render,route,
   'scan-retry':()=>execute(state.scanSession.results.filter(r=>r.error||r.price?.error||r.options?.error).map(r=>r.symbol)),
   'scan-view':e=>{state.scanView=e.dataset.id;state.scanPage=0;refreshResults();$(`#scan-results [data-id="${e.dataset.id}"]`)?.focus();},
   'scan-page':e=>{state.scanPage=+e.dataset.id;refreshResults();$('#scan-results').scrollIntoView({block:'start'});$('#scan-results [data-action="scan-view"][aria-pressed="true"]')?.focus({preventScroll:true});},
-  'scan-ticket':e=>{const [symbol,index]=e.dataset.id.split(':'),p=state.scanResults?.find(r=>r.symbol===symbol)?.price,h=p?.signals[+index];if(h&&!p.stale)tradeDialog(false,{...h,symbol,asOf:h.date,source:p.source,bars:p.bars.filter(b=>b.date<=h.date)});},
+  'scan-ticket':e=>{const [symbol,index]=e.dataset.id.split(':'),p=state.scanResults?.find(r=>r.symbol===symbol)?.price,h=p?.signals[+index];if(h&&!h.phase&&!p.stale)tradeDialog(false,{...h,symbol,asOf:h.date,source:p.source,bars:p.bars.filter(b=>b.date<=h.date)});},
   'scan-stock':e=>openStock(e.dataset.id),
   'scan-daily':()=>{if(!state.scanning)state.scanInput={...defaults,universe:'sp500',...presets.momentum};route('scanner');},
   'scan-open':e=>{const r=state.scanResults?.find(r=>r.symbol===e.dataset.id);if(r)openScanChain(r.symbol,r.options?.expiry);},
